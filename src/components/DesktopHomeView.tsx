@@ -1,6 +1,11 @@
 import { useState } from 'react';
-import { ArrowRight, BookOpen, Headphones, Plus, Radio } from 'lucide-react';
-import { DEFAULT_TRACK_ART, LOBBY_HERO_IMAGE, getPlatformLabel } from '../lib/platformMeta';
+import { ArrowRight, BookOpen, Headphones, History, Plus, Radio, X } from 'lucide-react';
+import {
+  DEFAULT_TRACK_ART,
+  LOBBY_HERO_IMAGE,
+  getPlatformLabel,
+  type LastRoomRecord,
+} from '../lib/platformMeta';
 import type { PublicRoomSummary, SpotifyAuthStatus } from '../types';
 import type { GuideTopicId } from './PlatformGuide';
 
@@ -8,8 +13,11 @@ interface DesktopHomeViewProps {
   publicRooms: PublicRoomSummary[];
   loadingRooms: boolean;
   p2pHostMode: boolean;
+  lastRoom: LastRoomRecord | null;
   spotifyAuth: SpotifyAuthStatus;
   onEnterRoom: (roomCode: string) => void;
+  onRejoinLastRoom: () => void;
+  onClearLastRoom: () => void;
   onOpenCreateModal: () => void;
   onOpenSpotifyModal: () => void;
   onOpenGuide: (topic?: GuideTopicId) => void;
@@ -19,8 +27,11 @@ export function DesktopHomeView({
   publicRooms,
   loadingRooms,
   p2pHostMode,
+  lastRoom,
   spotifyAuth,
   onEnterRoom,
+  onRejoinLastRoom,
+  onClearLastRoom,
   onOpenCreateModal,
   onOpenSpotifyModal,
   onOpenGuide,
@@ -90,6 +101,51 @@ export function DesktopHomeView({
             </div>
           </div>
         </section>
+
+        {/* Resume / Rejoin Last Room Strip */}
+        {lastRoom && (
+          <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[#161922] border border-[#F97316]/35">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-[#F97316]/15 border border-[#F97316]/30 flex items-center justify-center shrink-0">
+                <History className="w-4 h-4 text-[#FB923C]" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-white truncate">{lastRoom.name}</h2>
+                  <span className="font-mono text-xs text-[#FB923C] tabular-nums shrink-0">
+                    {lastRoom.code}
+                  </span>
+                </div>
+                <p className="text-xs text-[#9CA3AF]">
+                  {p2pHostMode && lastRoom.p2pRole === 'host'
+                    ? 'Your last hosted room — reopen with the same code and saved queue.'
+                    : 'Your last listening room — reconnect in one click.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onRejoinLastRoom}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <span>
+                  {p2pHostMode && lastRoom.p2pRole === 'host' ? 'Reopen Room' : 'Rejoin Room'}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onClearLastRoom}
+                aria-label="Dismiss last room"
+                title="Dismiss"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#6B7280] hover:text-white hover:bg-white/[0.06] transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* Quick Join Strip */}
         <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[#14171F] border border-white/[0.08]">

@@ -231,19 +231,41 @@ export function RoomSidebar({
                   );
                 }
 
+                const senderAvatar =
+                  msg.avatarUrl ?? users.find((u) => u.id === msg.userId)?.avatarUrl ?? null;
+
                 return (
-                  <div key={msg.id} className="space-y-0.5">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-xs font-semibold" style={{ color: msg.accentColor }}>
-                        {msg.userName}
-                      </span>
-                      <span className="font-mono text-[10px] tabular-nums text-[#6B7280]">
-                        {timeLabel}
-                      </span>
+                  <div key={msg.id} className="flex items-start gap-2">
+                    <div
+                      className="w-6 h-6 rounded-full overflow-hidden flex items-center justify-center text-[10px] font-semibold text-[#0B0C0F] shrink-0 mt-0.5"
+                      style={{ backgroundColor: msg.accentColor }}
+                    >
+                      {senderAvatar ? (
+                        <img
+                          src={senderAvatar}
+                          alt={msg.userName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        getInitials(msg.userName)
+                      )}
                     </div>
-                    <p className="text-[13px] text-[#E5E7EB] break-words leading-snug">
-                      {msg.text}
-                    </p>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span
+                          className="text-xs font-semibold truncate"
+                          style={{ color: msg.accentColor }}
+                        >
+                          {msg.userName}
+                        </span>
+                        <span className="font-mono text-[10px] tabular-nums text-[#6B7280] shrink-0">
+                          {timeLabel}
+                        </span>
+                      </div>
+                      <p className="text-[13px] text-[#E5E7EB] break-words leading-snug">
+                        {msg.text}
+                      </p>
+                    </div>
                   </div>
                 );
               })
@@ -293,10 +315,14 @@ export function RoomSidebar({
             {users.map((u) => (
               <div key={u.id} className="flex items-center gap-2.5 px-3.5 py-2.5">
                 <div
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-semibold text-[#0B0C0F] shrink-0"
+                  className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center text-[11px] font-semibold text-[#0B0C0F] shrink-0"
                   style={{ backgroundColor: u.accentColor }}
                 >
-                  {getInitials(u.name)}
+                  {u.avatarUrl ? (
+                    <img src={u.avatarUrl} alt={u.name} className="w-full h-full object-cover" />
+                  ) : (
+                    getInitials(u.name)
+                  )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">

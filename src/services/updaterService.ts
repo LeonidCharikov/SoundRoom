@@ -1,3 +1,5 @@
+import { version as PACKAGE_VERSION } from '../../package.json';
+
 export interface UpdateInfo {
   version: string;
   currentVersion: string;
@@ -40,7 +42,7 @@ interface TauriWindowGlobals {
 
 type StateListener = (state: UpdaterState) => void;
 
-const FALLBACK_VERSION = '0.1.0';
+const FALLBACK_VERSION = PACKAGE_VERSION;
 
 /**
  * Runtime-guarded Tauri v2 Auto-Updater service (mirrors CuePad's updaterService).

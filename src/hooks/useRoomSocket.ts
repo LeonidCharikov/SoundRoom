@@ -28,6 +28,7 @@ interface UseRoomSocketOptions {
   p2pRole?: 'host' | 'join';
   userId: string;
   userName: string;
+  userAvatar: string | null;
   spotifyConnected: boolean;
   serverBaseUrl?: string;
 }
@@ -40,6 +41,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     p2pRole = 'join',
     userId,
     userName,
+    userAvatar,
     spotifyConnected,
     serverBaseUrl,
   } = options;
@@ -55,10 +57,24 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
   const attemptRef = useRef(0);
-  const latestProfileRef = useRef({ userId, userName, spotifyConnected, roomName, isPublic });
+  const latestProfileRef = useRef({
+    userId,
+    userName,
+    userAvatar,
+    spotifyConnected,
+    roomName,
+    isPublic,
+  });
   const signalListenersRef = useRef<Set<(signal: WebRtcIncomingSignal) => void>>(new Set());
 
-  latestProfileRef.current = { userId, userName, spotifyConnected, roomName, isPublic };
+  latestProfileRef.current = {
+    userId,
+    userName,
+    userAvatar,
+    spotifyConnected,
+    roomName,
+    isPublic,
+  };
 
   const sendMessage = useCallback((payload: ClientWsMessage) => {
     if (p2pRef.current) {
@@ -250,6 +266,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
             isPublic: currentProfile.isPublic,
             userId: currentProfile.userId,
             userName: currentProfile.userName,
+            avatarUrl: currentProfile.userAvatar,
             spotifyConnected: currentProfile.spotifyConnected,
           });
           p2pRef.current?.send({
@@ -324,6 +341,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
             isPublic: profile.isPublic,
             userId: profile.userId,
             userName: profile.userName,
+            avatarUrl: profile.userAvatar,
             spotifyConnected: profile.spotifyConnected,
           } satisfies ClientWsMessage),
         );
@@ -388,9 +406,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     sendMessage({
       type: 'user:update',
       userName,
+      avatarUrl: userAvatar,
       spotifyConnected,
     });
-  }, [connectionState, sendMessage, spotifyConnected, userName]);
+  }, [connectionState, sendMessage, spotifyConnected, userAvatar, userName]);
 
   const addTrack = useCallback(
     (track: ResolvedMediaDraft, playImmediately = false) => {

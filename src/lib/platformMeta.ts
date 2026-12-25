@@ -102,3 +102,140 @@ export function getInitials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
+
+export interface LastRoomRecord {
+  code: string;
+  name: string;
+  isPublic: boolean;
+  p2pRole: 'host' | 'join';
+  updatedAtMs: number;
+}
+
+const LAST_ROOM_STORAGE_KEY = 'soundroom_last_room_v1';
+
+export function getLastRoom(): LastRoomRecord | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_ROOM_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastRoomRecord>;
+    if (
+      typeof parsed.code !== 'string' ||
+      !/^[A-Z0-9]{4,10}$/.test(parsed.code) ||
+      typeof parsed.name !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      code: parsed.code,
+      name: parsed.name.trim().slice(0, 60) || `Room ${parsed.code}`,
+      isPublic: Boolean(parsed.isPublic),
+      p2pRole: parsed.p2pRole === 'host' ? 'host' : 'join',
+      updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastRoom(room: LastRoomRecord | null): void {
+  try {
+    if (!room) {
+      window.localStorage.removeItem(LAST_ROOM_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(LAST_ROOM_STORAGE_KEY, JSON.stringify(room));
+    }
+  } catch {
+    // Ignore restricted storage environments
+  }
+}
+
+const AVATAR_STORAGE_KEY = 'soundroom_user_avatar_v1';
+const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_AVATAR_DATA_URL_LEN = 65_000;
+
+export function sanitizeAvatarDataUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_AVATAR_DATA_URL_LEN) return null;
+  return SAFE_AVATAR_DATA_URL_RE.test(trimmed) ? trimmed : null;
+}
+
+export function getLocalUserAvatar(): string | null {
+  try {
+    return sanitizeAvatarDataUrl(window.localStorage.getItem(AVATAR_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalUserAvatar(avatarDataUrl: string | null): void {
+  try {
+    const clean = sanitizeAvatarDataUrl(avatarDataUrl);
+    if (!clean) {
+      window.localStorage.removeItem(AVATAR_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(AVATAR_STORAGE_KEY, clean);
+    }
+  } catch {
+    // Ignore restricted storage environments
+  }
+}
+
+/**
+ * Center-crops and resizes any chosen image file to a compact 160x160 JPEG data URL
+ * (~6–16 KB) so it syncs instantaneously over WebSockets and P2P DataChannels.
+ */
+export function processAvatarFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please select an image file (JPG, PNG, or WebP).'));
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      reject(new Error('Image file must be under 10 MB.'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported or corrupted image file.'));
+      img.onload = () => {
+        const size = 160;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas is unavailable in this environment.'));
+          return;
+        }
+
+        const minSide = Math.min(img.width, img.height);
+        const sx = Math.max(0, (img.width - minSide) / 2);
+        const sy = Math.max(0, (img.height - minSide) / 2);
+
+        ctx.fillStyle = '#0B0C10';
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+        let quality = 0.82;
+        let dataUrl = canvas.toDataURL('image/jpeg', quality);
+        while (dataUrl.length > MAX_AVATAR_DATA_URL_LEN && quality > 0.35) {
+          quality -= 0.12;
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+        }
+
+        const safe = sanitizeAvatarDataUrl(dataUrl);
+        if (!safe) {
+          reject(new Error('Could not compress image to a compact profile photo.'));
+          return;
+        }
+        resolve(safe);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}

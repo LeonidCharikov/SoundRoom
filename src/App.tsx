@@ -23,13 +23,22 @@ import { HybridStagePlayer } from './components/HybridStagePlayer';
 import { PlatformGuide, type GuideTopicId } from './components/PlatformGuide';
 import { RoomSidebar } from './components/RoomSidebar';
 import { ServerSettingsModal } from './components/ServerSettingsModal';
+import { SettingsModal } from './components/SettingsModal';
 import { SpotifyConnectModal } from './components/SpotifyConnectModal';
 import { UpdatesModal } from './components/UpdatesModal';
 import { WebRtcLiveStage } from './components/WebRtcLiveStage';
 import { useRoomSocket } from './hooks/useRoomSocket';
 import { useSpotifyAuth } from './hooks/useSpotifyAuth';
 import { useWebRTCStream } from './hooks/useWebRTCStream';
-import { getOrCreateLocalUser, saveLocalUserName } from './lib/platformMeta';
+import {
+  getLastRoom,
+  getLocalUserAvatar,
+  getOrCreateLocalUser,
+  saveLastRoom,
+  saveLocalUserAvatar,
+  saveLocalUserName,
+  type LastRoomRecord,
+} from './lib/platformMeta';
 import {
   apiUrl,
   getInviteBaseUrl,
@@ -62,8 +71,10 @@ export default function App() {
   const initialUser = useMemo(() => getOrCreateLocalUser(), []);
   const [userId] = useState(initialUser.userId);
   const [userName, setUserName] = useState(initialUser.userName);
+  const [userAvatar, setUserAvatar] = useState<string | null>(() => getLocalUserAvatar());
 
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(() => readRoomCodeFromUrl());
+  const [lastRoom, setLastRoom] = useState<LastRoomRecord | null>(() => getLastRoom());
   const [pendingRoomMeta, setPendingRoomMeta] = useState<
     { name?: string; isPublic?: boolean; p2pRole?: 'host' | 'join' } | undefined
   >(undefined);
@@ -75,6 +86,7 @@ export default function App() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [updatesModalOpen, setUpdatesModalOpen] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [serverBaseUrl, setServerBaseUrl] = useState(() => getServerBaseUrl());
   const [guideOpen, setGuideOpen] = useState(false);
   const [guideTopic, setGuideTopic] = useState<GuideTopicId>('cross-platform');
@@ -166,6 +178,7 @@ export default function App() {
     p2pRole: pendingRoomMeta?.p2pRole ?? 'join',
     userId,
     userName,
+    userAvatar,
     spotifyConnected: spotifyAuth.status.connected,
     serverBaseUrl,
   });
@@ -196,24 +209,92 @@ export default function App() {
     }
   }, [roomState?.liveStream?.startedAtMs, Boolean(roomState?.liveStream)]);
 
+  useEffect(() => {
+    if (!roomState || !activeRoomCode) return;
+    const role: 'host' | 'join' =
+      roomState.hostUserId === userId || pendingRoomMeta?.p2pRole === 'host' ? 'host' : 'join';
+    const nextRecord: LastRoomRecord = {
+      code: activeRoomCode,
+      name: roomState.settings.name || `Room ${activeRoomCode}`,
+      isPublic: roomState.settings.isPublic,
+      p2pRole: role,
+      updatedAtMs: Date.now(),
+    };
+    setLastRoom((prev) => {
+      if (
+        prev &&
+        prev.code === nextRecord.code &&
+        prev.name === nextRecord.name &&
+        prev.p2pRole === nextRecord.p2pRole &&
+        prev.isPublic === nextRecord.isPublic
+      ) {
+        return prev;
+      }
+      saveLastRoom(nextRecord);
+      return nextRecord;
+    });
+  }, [activeRoomCode, pendingRoomMeta?.p2pRole, roomState, userId]);
+
   const handleChangeUserName = useCallback((nextName: string) => {
     const trimmed = nextName.slice(0, 32);
     setUserName(trimmed);
     if (trimmed.trim()) saveLocalUserName(trimmed);
   }, []);
 
+  const handleChangeUserAvatar = useCallback((nextAvatar: string | null) => {
+    setUserAvatar(nextAvatar);
+    saveLocalUserAvatar(nextAvatar);
+  }, []);
+
   const handleEnterRoom = useCallback(
     (code: string, meta?: { name?: string; isPublic?: boolean; p2pRole?: 'host' | 'join' }) => {
-      if (activeRoomCode && activeRoomCode !== code) {
+      const normalized = code.trim().toUpperCase();
+      if (activeRoomCode && activeRoomCode !== normalized) {
         webrtc.stopBroadcast();
       }
-      setPendingRoomMeta(meta);
-      setActiveRoomCode(code);
+
+      // If user re-enters their own last hosted room code manually, restore host role automatically
+      const matchingLastHost =
+        !meta?.p2pRole && lastRoom && lastRoom.code === normalized && lastRoom.p2pRole === 'host';
+      const resolvedMeta = matchingLastHost
+        ? {
+            name: meta?.name ?? lastRoom.name,
+            isPublic: meta?.isPublic ?? lastRoom.isPublic,
+            p2pRole: 'host' as const,
+          }
+        : meta;
+
+      const record: LastRoomRecord = {
+        code: normalized,
+        name: (resolvedMeta?.name || (lastRoom?.code === normalized ? lastRoom.name : '') || `Room ${normalized}`).trim(),
+        isPublic: resolvedMeta?.isPublic ?? false,
+        p2pRole: resolvedMeta?.p2pRole ?? 'join',
+        updatedAtMs: Date.now(),
+      };
+      setLastRoom(record);
+      saveLastRoom(record);
+
+      setPendingRoomMeta(resolvedMeta);
+      setActiveRoomCode(normalized);
       setGuideOpen(false);
       setMobileNavOpen(false);
     },
-    [activeRoomCode, webrtc],
+    [activeRoomCode, lastRoom, webrtc],
   );
+
+  const handleRejoinLastRoom = useCallback(() => {
+    if (!lastRoom) return;
+    handleEnterRoom(lastRoom.code, {
+      name: lastRoom.name,
+      isPublic: lastRoom.isPublic,
+      p2pRole: lastRoom.p2pRole,
+    });
+  }, [handleEnterRoom, lastRoom]);
+
+  const handleClearLastRoom = useCallback(() => {
+    setLastRoom(null);
+    saveLastRoom(null);
+  }, []);
 
   const handleSelectHome = useCallback(() => {
     webrtc.stopBroadcast();
@@ -471,11 +552,12 @@ export default function App() {
         <div className="hidden md:block h-full shrink-0">
           <DesktopSidebar
             activeRoomCode={activeRoomCode}
+            lastRoom={lastRoom}
             guideActive={guideOpen}
             publicRooms={publicRooms}
             userName={userName}
+            userAvatar={userAvatar}
             spotifyAuth={spotifyAuth.status}
-            currentVersion={updaterState.currentVersion}
             updateAvailable={
               updaterState.status === 'available' || updaterState.status === 'downloading'
             }
@@ -485,11 +567,12 @@ export default function App() {
             onSelectHome={handleSelectHome}
             onSelectGuide={() => handleOpenGuide('cross-platform')}
             onEnterRoom={handleEnterRoom}
+            onRejoinLastRoom={handleRejoinLastRoom}
             onOpenCreateModal={() => setCreateModalOpen(true)}
             onOpenSpotifyModal={() => setSpotifyModalOpen(true)}
             onOpenUpdatesModal={() => setUpdatesModalOpen(true)}
             onOpenServerModal={() => setServerModalOpen(true)}
-            onChangeUserName={handleChangeUserName}
+            onOpenSettingsModal={() => setSettingsModalOpen(true)}
           />
         </div>
 
@@ -499,11 +582,12 @@ export default function App() {
             <div className="h-full shadow-2xl">
               <DesktopSidebar
                 activeRoomCode={activeRoomCode}
+                lastRoom={lastRoom}
                 guideActive={guideOpen}
                 publicRooms={publicRooms}
                 userName={userName}
+                userAvatar={userAvatar}
                 spotifyAuth={spotifyAuth.status}
-                currentVersion={updaterState.currentVersion}
                 updateAvailable={
                   updaterState.status === 'available' || updaterState.status === 'downloading'
                 }
@@ -513,6 +597,7 @@ export default function App() {
                 onSelectHome={handleSelectHome}
                 onSelectGuide={() => handleOpenGuide('cross-platform')}
                 onEnterRoom={handleEnterRoom}
+                onRejoinLastRoom={handleRejoinLastRoom}
                 onOpenCreateModal={() => {
                   setMobileNavOpen(false);
                   setCreateModalOpen(true);
@@ -529,7 +614,10 @@ export default function App() {
                   setMobileNavOpen(false);
                   setServerModalOpen(true);
                 }}
-                onChangeUserName={handleChangeUserName}
+                onOpenSettingsModal={() => {
+                  setMobileNavOpen(false);
+                  setSettingsModalOpen(true);
+                }}
               />
             </div>
             <button
@@ -558,8 +646,11 @@ export default function App() {
               publicRooms={publicRooms}
               loadingRooms={loadingRooms}
               p2pHostMode={p2pHostMode}
+              lastRoom={lastRoom}
               spotifyAuth={spotifyAuth.status}
               onEnterRoom={handleEnterRoom}
+              onRejoinLastRoom={handleRejoinLastRoom}
+              onClearLastRoom={handleClearLastRoom}
               onOpenCreateModal={() => setCreateModalOpen(true)}
               onOpenSpotifyModal={() => setSpotifyModalOpen(true)}
               onOpenGuide={handleOpenGuide}
@@ -810,6 +901,19 @@ export default function App() {
         open={serverModalOpen}
         onClose={() => setServerModalOpen(false)}
         onSaved={(nextUrl) => setServerBaseUrl(nextUrl)}
+      />
+
+      <SettingsModal
+        open={settingsModalOpen}
+        userName={userName}
+        userAvatar={userAvatar}
+        updaterState={updaterState}
+        p2pHostMode={p2pHostMode}
+        serverBaseUrl={serverBaseUrl}
+        onClose={() => setSettingsModalOpen(false)}
+        onChangeUserName={handleChangeUserName}
+        onChangeUserAvatar={handleChangeUserAvatar}
+        onOpenUpdatesModal={() => setUpdatesModalOpen(true)}
       />
 
       <OfflineIndicator />

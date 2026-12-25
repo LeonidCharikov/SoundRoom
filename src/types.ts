@@ -44,6 +44,7 @@ export interface LiveStreamInfo {
 export interface RoomUser {
   id: string;
   name: string;
+  avatarUrl?: string | null;
   accentColor: string;
   isHost: boolean;
   spotifyConnected: boolean;
@@ -54,6 +55,7 @@ export interface ChatMessage {
   id: string;
   userId: string;
   userName: string;
+  avatarUrl?: string | null;
   accentColor: string;
   text: string;
   kind: 'user' | 'system';
@@ -141,11 +143,13 @@ export type ClientWsMessage =
       isPublic?: boolean;
       userId: string;
       userName: string;
+      avatarUrl?: string | null;
       spotifyConnected: boolean;
     }
   | {
       type: 'user:update';
       userName?: string;
+      avatarUrl?: string | null;
       spotifyConnected?: boolean;
     }
   | {

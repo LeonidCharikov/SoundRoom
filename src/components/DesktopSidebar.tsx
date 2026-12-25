@@ -5,22 +5,24 @@ import {
   Disc3,
   Hash,
   Headphones,
+  History,
   Plus,
   Radio,
   RefreshCw,
   Server,
   Settings2,
 } from 'lucide-react';
-import { getInitials } from '../lib/platformMeta';
+import { getInitials, type LastRoomRecord } from '../lib/platformMeta';
 import type { PublicRoomSummary, SpotifyAuthStatus } from '../types';
 
 interface DesktopSidebarProps {
   activeRoomCode: string | null;
+  lastRoom: LastRoomRecord | null;
   guideActive: boolean;
   publicRooms: PublicRoomSummary[];
   userName: string;
+  userAvatar: string | null;
   spotifyAuth: SpotifyAuthStatus;
-  currentVersion: string;
   updateAvailable: boolean;
   serverBaseUrl: string;
   p2pHostMode: boolean;
@@ -28,20 +30,22 @@ interface DesktopSidebarProps {
   onSelectHome: () => void;
   onSelectGuide: () => void;
   onEnterRoom: (roomCode: string) => void;
+  onRejoinLastRoom: () => void;
   onOpenCreateModal: () => void;
   onOpenSpotifyModal: () => void;
   onOpenUpdatesModal: () => void;
   onOpenServerModal: () => void;
-  onChangeUserName: (name: string) => void;
+  onOpenSettingsModal: () => void;
 }
 
 export function DesktopSidebar({
   activeRoomCode,
+  lastRoom,
   guideActive,
   publicRooms,
   userName,
+  userAvatar,
   spotifyAuth,
-  currentVersion,
   updateAvailable,
   serverBaseUrl,
   p2pHostMode,
@@ -49,15 +53,14 @@ export function DesktopSidebar({
   onSelectHome,
   onSelectGuide,
   onEnterRoom,
+  onRejoinLastRoom,
   onOpenCreateModal,
   onOpenSpotifyModal,
   onOpenUpdatesModal,
   onOpenServerModal,
-  onChangeUserName,
+  onOpenSettingsModal,
 }: DesktopSidebarProps) {
   const [quickCode, setQuickCode] = useState('');
-  const [editingProfile, setEditingProfile] = useState(false);
-  const [draftName, setDraftName] = useState(userName);
 
   const handleQuickJoin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,14 +68,6 @@ export function DesktopSidebar({
     if (cleaned.length < 4 || cleaned.length > 10) return;
     onEnterRoom(cleaned);
     setQuickCode('');
-  };
-
-  const handleSaveName = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (draftName.trim()) {
-      onChangeUserName(draftName.trim());
-    }
-    setEditingProfile(false);
   };
 
   return (
@@ -139,6 +134,32 @@ export function DesktopSidebar({
           </button>
         </form>
       </div>
+
+      {/* Last Room Quick Return */}
+      {lastRoom && activeRoomCode !== lastRoom.code && (
+        <div className="px-3 py-2.5 border-b border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onRejoinLastRoom}
+            className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-md bg-[#14171F] hover:bg-[#1C202B] border border-[#F97316]/30 transition-colors"
+          >
+            <History className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-xs font-semibold text-white truncate">{lastRoom.name}</span>
+                <span className="font-mono text-[10px] text-[#FB923C] shrink-0">
+                  {lastRoom.code}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#9CA3AF] truncate">
+                {p2pHostMode && lastRoom.p2pRole === 'host'
+                  ? 'Reopen last room as Host'
+                  : 'Rejoin last room'}
+              </p>
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* Channels / Active Rooms List */}
       <div className="flex-1 overflow-y-auto px-2 py-3 space-y-1">
@@ -263,47 +284,30 @@ export function DesktopSidebar({
           </button>
         )}
 
-        {editingProfile ? (
-          <form onSubmit={handleSaveName} className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={draftName}
-              maxLength={32}
-              autoFocus
-              onChange={(e) => setDraftName(e.target.value)}
-              className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-white bg-[#14161C] border border-[#F97316] rounded-md focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="px-2.5 py-1.5 text-xs font-medium text-[#0B0C0F] bg-[#F97316] rounded-md"
-            >
-              Save
-            </button>
-          </form>
-        ) : (
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-full bg-[#F97316] text-[#0B0C0F] flex items-center justify-center text-xs font-bold shrink-0">
-                {getInitials(userName)}
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-white truncate">{userName}</p>
-                <p className="text-[11px] text-[#6B7280] truncate">Desktop Session</p>
-              </div>
+        <button
+          type="button"
+          onClick={onOpenSettingsModal}
+          aria-label="Open Settings"
+          title="Settings (Display Name & Version)"
+          className="w-full flex items-center justify-between gap-2 p-1.5 -mx-1.5 rounded-lg hover:bg-white/[0.05] transition-colors text-left"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full overflow-hidden bg-[#F97316] text-[#0B0C0F] flex items-center justify-center text-xs font-bold shrink-0">
+              {userAvatar ? (
+                <img src={userAvatar} alt={userName} className="w-full h-full object-cover" />
+              ) : (
+                getInitials(userName)
+              )}
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setDraftName(userName);
-                setEditingProfile(true);
-              }}
-              aria-label="Edit display name"
-              className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
-            >
-              <Settings2 className="w-3.5 h-3.5" />
-            </button>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-white truncate">{userName}</p>
+              <p className="text-[11px] text-[#6B7280] truncate">Settings &amp; Version</p>
+            </div>
           </div>
-        )}
+          <span className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] shrink-0">
+            <Settings2 className="w-3.5 h-3.5" />
+          </span>
+        </button>
       </div>
     </aside>
   );

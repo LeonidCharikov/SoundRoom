@@ -61,6 +61,16 @@ export interface StoredAudioFile {
 const rooms = new Map<string, InternalRoom>();
 const uploadedAudioFiles = new Map<string, StoredAudioFile>();
 
+const SAFE_AVATAR_DATA_URL_RE = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const MAX_AVATAR_DATA_URL_LEN = 65_000;
+
+function sanitizeAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_AVATAR_DATA_URL_LEN) return null;
+  return SAFE_AVATAR_DATA_URL_RE.test(trimmed) ? trimmed : null;
+}
+
 function pickAccentColor(seed: string): string {
   let hash = 0;
   for (let i = 0; i < seed.length; i += 1) {
@@ -447,7 +457,7 @@ export function attachRoomSocket(socket: WebSocket): void {
     let msg: ClientWsMessage;
     try {
       const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
-      if (text.length > 32_000) return;
+      if (text.length > 96_000) return;
       msg = JSON.parse(text) as ClientWsMessage;
     } catch {
       sendJson(socket, { type: 'error', message: 'Invalid WebSocket message format.' });
@@ -498,6 +508,7 @@ export function attachRoomSocket(socket: WebSocket): void {
       const user: RoomUser = {
         id: safeUserId,
         name: safeName,
+        avatarUrl: sanitizeAvatarUrl(msg.avatarUrl),
         accentColor: pickAccentColor(safeUserId),
         isHost: room.hostUserId === safeUserId,
         spotifyConnected: Boolean(msg.spotifyConnected),
@@ -534,6 +545,9 @@ export function attachRoomSocket(socket: WebSocket): void {
     if (msg.type === 'user:update') {
       if (typeof msg.userName === 'string' && msg.userName.trim()) {
         user.name = msg.userName.trim().slice(0, 32);
+      }
+      if ('avatarUrl' in msg) {
+        user.avatarUrl = sanitizeAvatarUrl(msg.avatarUrl);
       }
       if (typeof msg.spotifyConnected === 'boolean') {
         user.spotifyConnected = msg.spotifyConnected;
@@ -776,6 +790,7 @@ export function attachRoomSocket(socket: WebSocket): void {
         id: `msg-${crypto.randomBytes(6).toString('hex')}`,
         userId: user.id,
         userName: user.name,
+        avatarUrl: user.avatarUrl ?? null,
         accentColor: user.accentColor,
         text,
         kind: 'user',

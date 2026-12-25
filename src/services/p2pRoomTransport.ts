@@ -1,4 +1,5 @@
 import Peer, { type DataConnection } from 'peerjs';
+import { sanitizeAvatarDataUrl } from '../lib/platformMeta';
 import type {
   ChatMessage,
   ClientWsMessage,
@@ -58,6 +59,7 @@ export interface P2pTransportHandle {
 interface PeerClientRecord {
   userId: string;
   userName: string;
+  avatarUrl: string | null;
   accentColor: string;
   spotifyConnected: boolean;
   joinedAtMs: number;
@@ -73,22 +75,68 @@ export function createP2pHostRoom(
   initialSettings: { name?: string; isPublic?: boolean },
   callbacks: P2pTransportCallbacks,
 ): P2pTransportHandle {
+  const normalizedCode = roomCode.trim().toUpperCase();
+  const snapshotKey = `soundroom_p2p_host_state_${normalizedCode}`;
+
+  interface HostSnapshot {
+    settings?: Partial<RoomSettings>;
+    queue?: TrackItem[];
+    playback?: Partial<PlaybackState>;
+    messages?: ChatMessage[];
+  }
+
+  let restored: HostSnapshot | null = null;
+  try {
+    const raw = window.sessionStorage.getItem(snapshotKey);
+    if (raw) {
+      restored = JSON.parse(raw) as HostSnapshot;
+    }
+  } catch {
+    restored = null;
+  }
+
   const settings: RoomSettings = {
-    name: (initialSettings.name || '').trim().slice(0, 60) || `Room ${roomCode}`,
-    isPublic: initialSettings.isPublic ?? true,
-    hostOnlyControls: false,
+    name:
+      (initialSettings.name || restored?.settings?.name || '').trim().slice(0, 60) ||
+      `Room ${normalizedCode}`,
+    isPublic: initialSettings.isPublic ?? restored?.settings?.isPublic ?? true,
+    hostOnlyControls: Boolean(restored?.settings?.hostOnlyControls),
   };
 
   let hostUserId = '';
-  let queue: TrackItem[] = [];
+  let queue: TrackItem[] = Array.isArray(restored?.queue) ? restored.queue : [];
   let playback: PlaybackState = {
-    currentTrackId: null,
+    currentTrackId:
+      typeof restored?.playback?.currentTrackId === 'string' &&
+      queue.some((t) => t.id === restored?.playback?.currentTrackId)
+        ? restored.playback.currentTrackId
+        : null,
     isPlaying: false,
-    positionSec: 0,
+    positionSec:
+      typeof restored?.playback?.positionSec === 'number' &&
+      Number.isFinite(restored.playback.positionSec)
+        ? Math.max(0, restored.playback.positionSec)
+        : 0,
     updatedAtMs: Date.now(),
   };
   let liveStream: LiveStreamInfo | null = null;
-  let messages: ChatMessage[] = [];
+  let messages: ChatMessage[] = Array.isArray(restored?.messages)
+    ? restored.messages.slice(-120)
+    : [];
+
+  const persistSnapshot = () => {
+    try {
+      const payload: HostSnapshot = {
+        settings: { ...settings },
+        queue: [...queue],
+        playback: { ...playback },
+        messages: messages.slice(-120),
+      };
+      window.sessionStorage.setItem(snapshotKey, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or restricted context errors
+    }
+  };
 
   const clientsByPeerKey = new Map<string, PeerClientRecord>();
   let closed = false;
@@ -119,6 +167,7 @@ export function createP2pHostRoom(
     Array.from(clientsByPeerKey.values()).map((c) => ({
       id: c.userId,
       name: c.userName,
+      avatarUrl: c.avatarUrl,
       accentColor: c.accentColor,
       isHost: c.userId === hostUserId,
       spotifyConnected: c.spotifyConnected,
@@ -126,7 +175,7 @@ export function createP2pHostRoom(
     }));
 
   const buildRoomState = (): RoomState => ({
-    code: roomCode,
+    code: normalizedCode,
     settings: { ...settings },
     hostUserId,
     users: buildUsers(),
@@ -185,6 +234,7 @@ export function createP2pHostRoom(
       const client: PeerClientRecord = {
         userId: msg.userId,
         userName: cleanName,
+        avatarUrl: sanitizeAvatarDataUrl(msg.avatarUrl),
         accentColor: hashColor(msg.userId),
         spotifyConnected: Boolean(msg.spotifyConnected),
         joinedAtMs: Date.now(),
@@ -212,6 +262,9 @@ export function createP2pHostRoom(
       if (typeof msg.userName === 'string' && msg.userName.trim()) {
         sender.userName = msg.userName.trim().slice(0, 32);
       }
+      if ('avatarUrl' in msg) {
+        sender.avatarUrl = sanitizeAvatarDataUrl(msg.avatarUrl);
+      }
       if (typeof msg.spotifyConnected === 'boolean') {
         sender.spotifyConnected = msg.spotifyConnected;
       }
@@ -226,6 +279,7 @@ export function createP2pHostRoom(
         id: randomId('msg'),
         userId: sender.userId,
         userName: sender.userName,
+        avatarUrl: sender.avatarUrl,
         accentColor: sender.accentColor,
         text,
         kind: 'user',
@@ -486,7 +540,25 @@ export function createP2pHostRoom(
     }
   };
 
-  const peer = new Peer(`${PEER_PREFIX}${roomCode}`, { debug: 0 });
+  const peerOptions = {
+    debug: 0,
+    secure: true,
+    pingInterval: 5000,
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        {
+          urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+          username: 'peerjs',
+          credential: 'peerjsp',
+        },
+      ],
+    },
+  };
+
+  const peer = new Peer(`${PEER_PREFIX}${normalizedCode}`, peerOptions);
 
   peer.on('open', () => {
     if (closed) return;
@@ -529,9 +601,22 @@ export function createP2pHostRoom(
   return {
     send: (payload: ClientWsMessage) => {
       handleClientMessage('__host__', null, payload);
+      if (
+        payload.type === 'queue:add' ||
+        payload.type === 'queue:remove' ||
+        payload.type === 'queue:select' ||
+        payload.type === 'queue:next' ||
+        payload.type === 'queue:prev' ||
+        payload.type === 'playback:update' ||
+        payload.type === 'room:settings' ||
+        payload.type === 'chat:send'
+      ) {
+        persistSnapshot();
+      }
     },
     close: () => {
       if (closed) return;
+      persistSnapshot();
       closed = true;
       for (const client of clientsByPeerKey.values()) {
         client.conn?.close();
@@ -549,28 +634,70 @@ export function joinP2pHostedRoom(
   roomCode: string,
   callbacks: P2pTransportCallbacks,
 ): P2pTransportHandle {
-  const peer = new Peer({ debug: 0 });
+  const normalizedCode = roomCode.trim().toUpperCase();
+  const peer = new Peer({
+    debug: 0,
+    secure: true,
+    pingInterval: 5000,
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        {
+          urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+          username: 'peerjs',
+          credential: 'peerjsp',
+        },
+      ],
+    },
+  });
   let conn: DataConnection | null = null;
   let closed = false;
   let openedOnce = false;
+  let attempt = 0;
+  let retryTimer: number | null = null;
+  let connectTimeout: number | null = null;
 
-  const connectTimeout = window.setTimeout(() => {
-    if (!openedOnce && !closed) {
-      callbacks.onError(
-        `Could not find host for room ${roomCode}. Make sure the host's Soundroom app is open.`,
-      );
-      callbacks.onClose('timeout');
+  const clearTimers = () => {
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
     }
-  }, 12_000);
+    if (connectTimeout !== null) {
+      window.clearTimeout(connectTimeout);
+      connectTimeout = null;
+    }
+  };
 
-  peer.on('open', () => {
-    if (closed) return;
-    conn = peer.connect(`${PEER_PREFIX}${roomCode}`, { reliable: true });
+  const dialHost = () => {
+    if (closed || peer.destroyed) return;
+    clearTimers();
+    attempt += 1;
+
+    connectTimeout = window.setTimeout(() => {
+      if (!openedOnce && !closed) {
+        if (attempt < 3) {
+          conn?.close();
+          dialHost();
+          return;
+        }
+        callbacks.onError(
+          `Could not connect to room ${normalizedCode}. Make sure both users are on v0.1.3+ and the host's room is open.`,
+        );
+        callbacks.onClose('timeout');
+      }
+    }, 8_000);
+
+    conn = peer.connect(`${PEER_PREFIX}${normalizedCode}`, {
+      reliable: true,
+      serialization: 'json',
+    });
 
     conn.on('open', () => {
       if (closed) return;
       openedOnce = true;
-      window.clearTimeout(connectTimeout);
+      clearTimers();
       callbacks.onOpen();
     });
 
@@ -580,27 +707,38 @@ export function joinP2pHostedRoom(
     });
 
     conn.on('close', () => {
-      window.clearTimeout(connectTimeout);
-      if (!closed) {
+      clearTimers();
+      if (!closed && openedOnce) {
+        callbacks.onError(`Host closed room ${normalizedCode}.`);
         callbacks.onClose('host-closed');
       }
     });
 
     conn.on('error', () => {
-      window.clearTimeout(connectTimeout);
+      clearTimers();
       if (!closed) {
-        callbacks.onError(`Lost connection to room ${roomCode} host.`);
+        callbacks.onError(`Lost connection to room ${normalizedCode} host.`);
         callbacks.onClose('error');
       }
     });
+  };
+
+  peer.on('open', () => {
+    if (closed) return;
+    dialHost();
   });
 
   peer.on('error', (err) => {
-    window.clearTimeout(connectTimeout);
     if (closed) return;
     const rawMsg = err instanceof Error ? err.message : String(err);
+    if (!openedOnce && attempt < 3 && rawMsg.includes('Could not connect to peer')) {
+      clearTimers();
+      retryTimer = window.setTimeout(dialHost, 1800);
+      return;
+    }
+    clearTimers();
     const friendly = rawMsg.includes('Could not connect to peer')
-      ? `Room ${roomCode} was not found. Ask the host to keep their room open.`
+      ? `Room ${normalizedCode} was not found. Make sure both users are on the latest Soundroom version (v0.1.3+) and the host's room is open.`
       : rawMsg;
     callbacks.onError(friendly);
     callbacks.onClose('peer-error');
@@ -619,7 +757,7 @@ export function joinP2pHostedRoom(
     close: () => {
       if (closed) return;
       closed = true;
-      window.clearTimeout(connectTimeout);
+      clearTimers();
       conn?.close();
       peer.destroy();
     },
