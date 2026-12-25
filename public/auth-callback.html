@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Spotify Sign-In — Soundroom</title>
+  </head>
+  <body style="background:#0B0C0F;color:#F3F4F6;font-family:system-ui,sans-serif;padding:24px;">
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var error = params.get('error');
+        var code = params.get('code');
+        var state = params.get('state');
+        var targetOrigin = window.location.origin;
+
+        var message = error
+          ? { type: 'OAUTH_AUTH_ERROR', error: error }
+          : code && state
+            ? { type: 'OAUTH_PKCE_CODE', code: code, state: state }
+            : { type: 'OAUTH_AUTH_ERROR', error: 'Missing authorization code or state.' };
+
+        if (window.opener) {
+          window.opener.postMessage(message, targetOrigin);
+          window.close();
+        } else {
+          window.location.href = '/';
+        }
+      })();
+    </script>
+    <p>Finishing Spotify sign-in. This window will close automatically.</p>
+  </body>
+</html>

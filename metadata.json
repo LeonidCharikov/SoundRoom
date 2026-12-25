@@ -1,0 +1,6 @@
+{
+  "name": "Soundroom",
+  "description": "Hybrid real-time listening and watch rooms for YouTube, Spotify, Apple Music, SoundCloud, and local audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

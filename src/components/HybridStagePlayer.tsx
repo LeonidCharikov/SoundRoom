@@ -1,0 +1,861 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ExternalLink, Music, Play } from 'lucide-react';
+import {
+  DEFAULT_TRACK_ART,
+  STAGE_AMBIENT_IMAGE,
+  formatDuration,
+  getPlatformLabel,
+  getSyncModeLabel,
+} from '../lib/platformMeta';
+import type { PlaybackState, RoomReaction, SpotifyAuthStatus, TrackItem } from '../types';
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        element: HTMLElement,
+        options: {
+          videoId: string;
+          width?: string | number;
+          height?: string | number;
+          playerVars?: Record<string, string | number>;
+          events?: {
+            onReady?: (event: { target: YTPlayerInstance }) => void;
+            onStateChange?: (event: { data: number; target: YTPlayerInstance }) => void;
+          };
+        },
+      ) => YTPlayerInstance;
+      PlayerState: {
+        ENDED: number;
+        PLAYING: number;
+        PAUSED: number;
+        BUFFERING: number;
+      };
+    };
+    onYouTubeIframeAPIReady?: () => void;
+    Spotify?: {
+      Player: new (options: {
+        name: string;
+        getOAuthToken: (cb: (token: string) => void) => void;
+        volume?: number;
+      }) => SpotifySdkPlayer;
+    };
+    onSpotifyWebPlaybackSDKReady?: () => void;
+  }
+}
+
+interface YTPlayerInstance {
+  loadVideoById: (options: { videoId: string; startSeconds?: number }) => void;
+  cueVideoById: (options: { videoId: string; startSeconds?: number }) => void;
+  playVideo: () => void;
+  pauseVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
+  getCurrentTime: () => number;
+  getDuration: () => number;
+  getPlayerState: () => number;
+  setVolume: (volume: number) => void;
+  mute: () => void;
+  unMute: () => void;
+  destroy: () => void;
+}
+
+interface SpotifySdkPlayer {
+  connect: () => Promise<boolean>;
+  disconnect: () => void;
+  addListener: (event: string, cb: (payload: Record<string, unknown>) => void) => void;
+  setVolume: (volume: number) => Promise<void>;
+  pause: () => Promise<void>;
+  resume: () => Promise<void>;
+  seek: (positionMs: number) => Promise<void>;
+}
+
+let ytApiPromise: Promise<void> | null = null;
+function loadYouTubeApi(): Promise<void> {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise((resolve) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      prev?.();
+      resolve();
+    };
+    const script = document.createElement('script');
+    script.src = 'https://www.youtube.com/iframe_api';
+    script.async = true;
+    document.head.appendChild(script);
+  });
+  return ytApiPromise;
+}
+
+let spotifySdkPromise: Promise<void> | null = null;
+function loadSpotifySdk(): Promise<void> {
+  if (window.Spotify && window.Spotify.Player) return Promise.resolve();
+  if (spotifySdkPromise) return spotifySdkPromise;
+
+  spotifySdkPromise = new Promise((resolve) => {
+    const prev = window.onSpotifyWebPlaybackSDKReady;
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      prev?.();
+      resolve();
+    };
+    const script = document.createElement('script');
+    script.src = 'https://sdk.scdn.co/spotify-player.js';
+    script.async = true;
+    document.head.appendChild(script);
+  });
+  return spotifySdkPromise;
+}
+
+interface HybridStagePlayerProps {
+  track: TrackItem | null;
+  playback: PlaybackState;
+  clockOffsetMs: number;
+  canControl: boolean;
+  volume: number;
+  muted: boolean;
+  resyncNonce: number;
+  spotifyAuth: SpotifyAuthStatus;
+  getSpotifyToken: () => Promise<string | null>;
+  reactions: RoomReaction[];
+  onProgress: (positionSec: number, durationSec: number) => void;
+  onPlaybackChange: (isPlaying: boolean, positionSec: number, trackId?: string) => void;
+  onNext: (endedTrackId?: string) => void;
+  onOpenConnectSpotify: () => void;
+  onFocusAddTrack: () => void;
+}
+
+export function HybridStagePlayer({
+  track,
+  playback,
+  clockOffsetMs,
+  canControl,
+  volume,
+  muted,
+  resyncNonce,
+  spotifyAuth,
+  getSpotifyToken,
+  reactions,
+  onProgress,
+  onPlaybackChange,
+  onNext,
+  onOpenConnectSpotify,
+  onFocusAddTrack,
+}: HybridStagePlayerProps) {
+  const [displayPos, setDisplayPos] = useState(0);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [appleMode, setAppleMode] = useState<'preview' | 'embed'>('preview');
+  const [spotifyMode, setSpotifyMode] = useState<'sdk' | 'embed'>('sdk');
+  const [spotifyDeviceId, setSpotifyDeviceId] = useState<string | null>(null);
+  const [spotifySdkError, setSpotifySdkError] = useState<string | null>(null);
+  const [artworkFailed, setArtworkFailed] = useState(false);
+
+  const ytContainerRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const ytReadyRef = useRef(false);
+  const ytLoadedVideoIdRef = useRef<string | null>(null);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const spotifyPlayerRef = useRef<SpotifySdkPlayer | null>(null);
+  const remoteSyncUntilRef = useRef(0);
+  const playbackRef = useRef(playback);
+  const trackRef = useRef(track);
+  const onProgressRef = useRef(onProgress);
+
+  playbackRef.current = playback;
+  trackRef.current = track;
+  onProgressRef.current = onProgress;
+
+  const spotifyPremiumReady =
+    spotifyAuth.connected && spotifyAuth.product?.toLowerCase() === 'premium';
+
+  const computeTargetPosition = useCallback(
+    (pb: PlaybackState) => {
+      if (!pb.isPlaying) return Math.max(0, pb.positionSec);
+      const serverNow = Date.now() + clockOffsetMs;
+      const elapsed = Math.max(0, (serverNow - pb.updatedAtMs) / 1000);
+      return Math.max(0, pb.positionSec + elapsed);
+    },
+    [clockOffsetMs],
+  );
+
+  useEffect(() => {
+    setArtworkFailed(false);
+    setAutoplayBlocked(false);
+    if (track?.platform === 'apple_music') {
+      setAppleMode(track.audioUrl ? 'preview' : 'embed');
+    }
+    if (track?.platform === 'spotify') {
+      setSpotifyMode(
+        spotifyPremiumReady && track.spotifyUri?.startsWith('spotify:track:') ? 'sdk' : 'embed',
+      );
+    }
+  }, [
+    track?.id,
+    track?.platform,
+    track?.audioUrl,
+    track?.spotifyUri,
+    spotifyPremiumReady,
+  ]);
+
+  // Publish live progress to the pinned DesktopPlayerDock
+  useEffect(() => {
+    const tick = () => {
+      const target = computeTargetPosition(playbackRef.current);
+      const curTrack = trackRef.current;
+
+      if (curTrack?.platform === 'youtube' || curTrack?.platform === 'youtube_music') {
+        if (ytReadyRef.current && ytPlayerRef.current) {
+          const ytDur = ytPlayerRef.current.getDuration();
+          const ytCur = ytPlayerRef.current.getCurrentTime();
+          if (Number.isFinite(ytCur) && ytCur >= 0) {
+            setDisplayPos(ytCur);
+            onProgressRef.current(ytCur, ytDur > 0 ? ytDur : curTrack.durationSec ?? 0);
+            return;
+          }
+        }
+      } else if (audioRef.current && !Number.isNaN(audioRef.current.currentTime)) {
+        const dur =
+          Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0
+            ? audioRef.current.duration
+            : curTrack?.durationSec ?? 0;
+        setDisplayPos(audioRef.current.currentTime);
+        onProgressRef.current(audioRef.current.currentTime, dur);
+        return;
+      }
+
+      setDisplayPos(target);
+      onProgressRef.current(target, curTrack?.durationSec ?? 0);
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 350);
+    return () => window.clearInterval(interval);
+  }, [computeTargetPosition, track?.id]);
+
+  // --- 1. YouTube & YouTube Music IFrame Player Sync ---
+  const isYouTube = track?.platform === 'youtube' || track?.platform === 'youtube_music';
+
+  useEffect(() => {
+    if (!isYouTube || !track) {
+      if (ytPlayerRef.current) {
+        ytPlayerRef.current.destroy();
+        ytPlayerRef.current = null;
+        ytReadyRef.current = false;
+        ytLoadedVideoIdRef.current = null;
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const videoId = track.externalId;
+
+    const syncYouTubeToState = (player: YTPlayerInstance, forceLoad = false) => {
+      const pb = playbackRef.current;
+      const targetPos = computeTargetPosition(pb);
+      remoteSyncUntilRef.current = Date.now() + 1200;
+
+      if (forceLoad || ytLoadedVideoIdRef.current !== videoId) {
+        ytLoadedVideoIdRef.current = videoId;
+        if (pb.isPlaying) {
+          player.loadVideoById({ videoId, startSeconds: Math.floor(targetPos) });
+        } else {
+          player.cueVideoById({ videoId, startSeconds: Math.floor(targetPos) });
+        }
+        return;
+      }
+
+      const current = player.getCurrentTime();
+      if (Math.abs(current - targetPos) > 1.8) {
+        player.seekTo(targetPos, true);
+      }
+
+      const ytState = player.getPlayerState();
+      if (pb.isPlaying && ytState !== window.YT?.PlayerState.PLAYING) {
+        player.playVideo();
+      } else if (!pb.isPlaying && ytState === window.YT?.PlayerState.PLAYING) {
+        player.pauseVideo();
+      }
+    };
+
+    loadYouTubeApi().then(() => {
+      if (cancelled || !ytContainerRef.current || !window.YT) return;
+
+      if (ytPlayerRef.current && ytReadyRef.current) {
+        syncYouTubeToState(ytPlayerRef.current, ytLoadedVideoIdRef.current !== videoId);
+        return;
+      }
+
+      ytContainerRef.current.replaceChildren();
+      const mountEl = document.createElement('div');
+      mountEl.className = 'w-full h-full';
+      ytContainerRef.current.appendChild(mountEl);
+
+      const initialPos = Math.floor(computeTargetPosition(playbackRef.current));
+      ytLoadedVideoIdRef.current = videoId;
+
+      const player = new window.YT.Player(mountEl, {
+        videoId,
+        width: '100%',
+        height: '100%',
+        playerVars: {
+          autoplay: playbackRef.current.isPlaying ? 1 : 0,
+          controls: 1,
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          start: initialPos,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: (event) => {
+            if (cancelled) return;
+            ytReadyRef.current = true;
+            event.target.setVolume(muted ? 0 : volume);
+            if (muted) event.target.mute();
+            else event.target.unMute();
+            syncYouTubeToState(event.target, false);
+          },
+          onStateChange: (event) => {
+            if (cancelled || !window.YT) return;
+            const state = event.data;
+
+            if (state === window.YT.PlayerState.ENDED) {
+              if (trackRef.current) onNext(trackRef.current.id);
+              return;
+            }
+
+            if (state === window.YT.PlayerState.PLAYING) {
+              setAutoplayBlocked(false);
+            }
+
+            if (Date.now() < remoteSyncUntilRef.current) return;
+
+            if (!canControl) {
+              syncYouTubeToState(event.target, false);
+              return;
+            }
+
+            const cur = event.target.getCurrentTime();
+            if (state === window.YT.PlayerState.PLAYING) {
+              onPlaybackChange(true, cur, trackRef.current?.id);
+            } else if (state === window.YT.PlayerState.PAUSED) {
+              onPlaybackChange(false, cur, trackRef.current?.id);
+            }
+          },
+        },
+      });
+
+      ytPlayerRef.current = player;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isYouTube, track?.id, track?.externalId, canControl, computeTargetPosition, onNext, onPlaybackChange, muted, volume]);
+
+  useEffect(() => {
+    if (!isYouTube || !ytReadyRef.current || !ytPlayerRef.current || !window.YT) return;
+    const player = ytPlayerRef.current;
+    const targetPos = computeTargetPosition(playback);
+    const current = player.getCurrentTime();
+    const state = player.getPlayerState();
+
+    remoteSyncUntilRef.current = Date.now() + 1000;
+    if (Math.abs(current - targetPos) > 1.8) {
+      player.seekTo(targetPos, true);
+    }
+
+    if (playback.isPlaying && state !== window.YT.PlayerState.PLAYING) {
+      player.playVideo();
+      window.setTimeout(() => {
+        if (
+          ytPlayerRef.current &&
+          playbackRef.current.isPlaying &&
+          ytPlayerRef.current.getPlayerState() !== window.YT?.PlayerState.PLAYING &&
+          ytPlayerRef.current.getPlayerState() !== window.YT?.PlayerState.BUFFERING
+        ) {
+          setAutoplayBlocked(true);
+        }
+      }, 900);
+    } else if (!playback.isPlaying && state === window.YT.PlayerState.PLAYING) {
+      player.pauseVideo();
+    }
+  }, [isYouTube, playback, computeTargetPosition]);
+
+  // --- 2. HTML5 Audio & Apple Music Synced Preview ---
+  const usesHtmlAudio =
+    Boolean(track?.audioUrl) &&
+    (track?.platform === 'local_audio' || (track?.platform === 'apple_music' && appleMode === 'preview'));
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!usesHtmlAudio || !audio || !track?.audioUrl) return;
+
+    const targetPos = computeTargetPosition(playback);
+    remoteSyncUntilRef.current = Date.now() + 800;
+
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      const clamped = Math.min(targetPos, Math.max(0, audio.duration - 0.5));
+      if (Math.abs(audio.currentTime - clamped) > 1.2) {
+        audio.currentTime = clamped;
+      }
+    } else if (targetPos > 1.2 && Math.abs(audio.currentTime - targetPos) > 1.2) {
+      try {
+        audio.currentTime = targetPos;
+      } catch {
+        // Seek applies on metadata load
+      }
+    }
+
+    if (playback.isPlaying) {
+      const promise = audio.play();
+      if (promise) {
+        promise
+          .then(() => setAutoplayBlocked(false))
+          .catch(() => setAutoplayBlocked(true));
+      }
+    } else {
+      audio.pause();
+    }
+  }, [usesHtmlAudio, track?.id, track?.audioUrl, playback, computeTargetPosition]);
+
+  // --- 3. Spotify Web Playback SDK ---
+  const usesSpotifySdk =
+    track?.platform === 'spotify' &&
+    spotifyMode === 'sdk' &&
+    spotifyPremiumReady &&
+    Boolean(track.spotifyUri?.startsWith('spotify:track:'));
+
+  useEffect(() => {
+    if (!spotifyPremiumReady) {
+      if (spotifyPlayerRef.current) {
+        spotifyPlayerRef.current.disconnect();
+        spotifyPlayerRef.current = null;
+      }
+      setSpotifyDeviceId(null);
+      return;
+    }
+
+    let cancelled = false;
+    loadSpotifySdk().then(() => {
+      if (cancelled || !window.Spotify || spotifyPlayerRef.current) return;
+
+      const player = new window.Spotify.Player({
+        name: 'Soundroom Desktop',
+        volume: muted ? 0 : volume / 100,
+        getOAuthToken: (cb) => {
+          getSpotifyToken().then((token) => {
+            if (token) cb(token);
+          });
+        },
+      });
+
+      player.addListener('ready', (payload) => {
+        const deviceId = typeof payload['device_id'] === 'string' ? payload['device_id'] : null;
+        setSpotifyDeviceId(deviceId);
+        setSpotifySdkError(null);
+      });
+
+      player.addListener('not_ready', () => setSpotifyDeviceId(null));
+      player.addListener('initialization_error', (payload) =>
+        setSpotifySdkError(String(payload['message'] || 'Spotify SDK initialization failed.')),
+      );
+      player.addListener('authentication_error', (payload) =>
+        setSpotifySdkError(String(payload['message'] || 'Spotify authentication expired.')),
+      );
+      player.addListener('account_error', () =>
+        setSpotifySdkError('Spotify Premium is required for full synced SDK playback.'),
+      );
+
+      player.connect();
+      spotifyPlayerRef.current = player;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [spotifyPremiumReady, getSpotifyToken, muted, volume]);
+
+  useEffect(() => {
+    if (!usesSpotifySdk || !spotifyDeviceId || !track?.spotifyUri) return;
+
+    let cancelled = false;
+    const syncSpotify = async () => {
+      const token = await getSpotifyToken();
+      if (!token || cancelled) return;
+
+      const positionMs = Math.max(0, Math.floor(computeTargetPosition(playback) * 1000));
+      try {
+        if (playback.isPlaying) {
+          const resp = await fetch(
+            `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(spotifyDeviceId)}`,
+            {
+              method: 'PUT',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ uris: [track.spotifyUri], position_ms: positionMs }),
+            },
+          );
+          if (!resp.ok) {
+            setSpotifySdkError('Switch to Spotify Embed if browser playback is blocked.');
+          } else {
+            setSpotifySdkError(null);
+          }
+        } else {
+          await fetch(
+            `https://api.spotify.com/v1/me/player/pause?device_id=${encodeURIComponent(spotifyDeviceId)}`,
+            { method: 'PUT', headers: { Authorization: `Bearer ${token}` } },
+          );
+        }
+      } catch {
+        setSpotifySdkError('Network error while syncing Spotify player.');
+      }
+    };
+
+    syncSpotify();
+    return () => {
+      cancelled = true;
+    };
+  }, [usesSpotifySdk, spotifyDeviceId, track?.id, track?.spotifyUri, playback, getSpotifyToken, computeTargetPosition]);
+
+  // Apply master dock volume & mute
+  useEffect(() => {
+    if (ytReadyRef.current && ytPlayerRef.current) {
+      ytPlayerRef.current.setVolume(muted ? 0 : volume);
+      if (muted) ytPlayerRef.current.mute();
+      else ytPlayerRef.current.unMute();
+    }
+    if (audioRef.current) {
+      audioRef.current.volume = muted ? 0 : volume / 100;
+      audioRef.current.muted = muted;
+    }
+    if (spotifyPlayerRef.current) {
+      spotifyPlayerRef.current.setVolume(muted ? 0 : volume / 100).catch(() => {});
+    }
+  }, [volume, muted]);
+
+  const handleForceResync = useCallback(() => {
+    if (!trackRef.current) return;
+    const targetPos = computeTargetPosition(playbackRef.current);
+    setAutoplayBlocked(false);
+
+    if (isYouTube && ytReadyRef.current && ytPlayerRef.current) {
+      remoteSyncUntilRef.current = Date.now() + 1000;
+      ytPlayerRef.current.seekTo(targetPos, true);
+      if (playbackRef.current.isPlaying) ytPlayerRef.current.playVideo();
+      else ytPlayerRef.current.pauseVideo();
+      return;
+    }
+
+    if (usesHtmlAudio && audioRef.current) {
+      audioRef.current.currentTime = targetPos;
+      if (playbackRef.current.isPlaying) {
+        audioRef.current.play().catch(() => setAutoplayBlocked(true));
+      } else {
+        audioRef.current.pause();
+      }
+    }
+  }, [computeTargetPosition, isYouTube, usesHtmlAudio]);
+
+  // Respond to Resync trigger from bottom DesktopPlayerDock
+  useEffect(() => {
+    if (resyncNonce > 0) {
+      handleForceResync();
+    }
+  }, [resyncNonce, handleForceResync]);
+
+  const artworkSrc = !artworkFailed && track?.artworkUrl ? track.artworkUrl : DEFAULT_TRACK_ART;
+
+  return (
+    <section className="flex flex-col bg-[#14171F] border border-white/[0.08] rounded-xl overflow-hidden">
+      {/* Compact Stage Header */}
+      <div className="flex items-center justify-between gap-4 px-4 py-2.5 border-b border-white/[0.07] bg-[#111319]">
+        <div className="min-w-0 flex-1">
+          {track ? (
+            <div className="flex items-center gap-2 text-xs text-[#9CA3AF] truncate">
+              <span className="font-semibold text-white truncate">{track.title}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{track.artist}</span>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">{getPlatformLabel(track.platform)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="whitespace-nowrap text-[#FB923C]">
+                {getSyncModeLabel(track.syncCapability, spotifyPremiumReady)}
+              </span>
+            </div>
+          ) : (
+            <span className="text-xs text-[#9CA3AF]">
+              Stage ready — stream desktop audio via WebRTC or queue any track below
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {track?.platform === 'apple_music' && track.audioUrl && track.embedUrl && (
+            <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0C10] rounded-md border border-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => setAppleMode('preview')}
+                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                  appleMode === 'preview'
+                    ? 'bg-[#1F232C] text-white'
+                    : 'text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                Synced Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => setAppleMode('embed')}
+                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                  appleMode === 'embed'
+                    ? 'bg-[#1F232C] text-white'
+                    : 'text-[#9CA3AF] hover:text-white'
+                }`}
+              >
+                Apple Embed
+              </button>
+            </div>
+          )}
+
+          {track?.platform === 'spotify' &&
+            spotifyPremiumReady &&
+            track.spotifyUri?.startsWith('spotify:track:') && (
+              <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0C10] rounded-md border border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setSpotifyMode('sdk')}
+                  className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    spotifyMode === 'sdk'
+                      ? 'bg-[#1F232C] text-white'
+                      : 'text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  Live SDK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpotifyMode('embed')}
+                  className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    spotifyMode === 'embed'
+                      ? 'bg-[#1F232C] text-white'
+                      : 'text-[#9CA3AF] hover:text-white'
+                  }`}
+                >
+                  Embed
+                </button>
+              </div>
+            )}
+
+          {track?.sourceUrl && track.sourceUrl.startsWith('https://') && (
+            <a
+              href={track.sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
+            >
+              <span>Source</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* Main 16:9 Stage Viewport */}
+      <div className="relative w-full aspect-video max-h-[52vh] bg-[#090A0D] overflow-hidden">
+        {!track ? (
+          <div className="relative w-full h-full flex flex-col justify-end p-6">
+            <img
+              src={STAGE_AMBIENT_IMAGE}
+              alt="Acoustic studio backdrop"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-55"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/60 to-transparent" />
+            <div className="relative z-10 max-w-md space-y-2.5">
+              <h3 className="text-lg font-semibold text-white">Deck idle</h3>
+              <p className="text-xs text-[#D1D5DB] leading-relaxed">
+                Start a live WebRTC desktop broadcast from the toolbar above, or paste a YouTube,
+                Spotify, Apple Music, or SoundCloud link below.
+              </p>
+              <button
+                type="button"
+                onClick={onFocusAddTrack}
+                className="px-3.5 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap"
+              >
+                Add Track to Deck
+              </button>
+            </div>
+          </div>
+        ) : isYouTube ? (
+          <div ref={ytContainerRef} className="w-full h-full" />
+        ) : usesHtmlAudio ? (
+          <div className="relative w-full h-full flex items-center justify-center p-6">
+            <img
+              src={STAGE_AMBIENT_IMAGE}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-30"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
+            <div className="relative z-10 flex items-center gap-6 max-w-xl w-full">
+              <div className="w-32 h-32 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24]">
+                <img
+                  src={artworkSrc}
+                  alt={track.title}
+                  referrerPolicy="no-referrer"
+                  onError={() => setArtworkFailed(true)}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs text-[#FB923C] font-medium mb-1">
+                  {track.platform === 'apple_music'
+                    ? 'Apple Music · Synced Preview'
+                    : 'Room Audio Stream · Full Sync'}
+                </p>
+                <h3 className="text-lg font-semibold text-white truncate">{track.title}</h3>
+                <p className="text-sm text-[#D1D5DB] truncate">{track.artist}</p>
+              </div>
+            </div>
+            <audio
+              ref={audioRef}
+              src={track.audioUrl ?? undefined}
+              preload="auto"
+              onLoadedMetadata={(e) => {
+                const el = e.currentTarget;
+                const target = computeTargetPosition(playbackRef.current);
+                if (target > 0.5 && target < (el.duration || Infinity)) {
+                  el.currentTime = target;
+                }
+                if (playbackRef.current.isPlaying) {
+                  el.play().catch(() => setAutoplayBlocked(true));
+                }
+              }}
+              onEnded={() => onNext(track.id)}
+            />
+          </div>
+        ) : track.platform === 'spotify' ? (
+          usesSpotifySdk ? (
+            <div className="relative w-full h-full flex items-center justify-center p-6">
+              <img
+                src={STAGE_AMBIENT_IMAGE}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-30"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/80 to-[#090A0D]/55" />
+              <div className="relative z-10 flex items-center gap-6 max-w-xl w-full">
+                <div className="w-32 h-32 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24]">
+                  <img
+                    src={artworkSrc}
+                    alt={track.title}
+                    referrerPolicy="no-referrer"
+                    onError={() => setArtworkFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-[#34D399] font-medium mb-1">
+                    Spotify PKCE SDK · {spotifyDeviceId ? 'Device Ready' : 'Connecting...'}
+                  </p>
+                  <h3 className="text-lg font-semibold text-white truncate">{track.title}</h3>
+                  <p className="text-sm text-[#D1D5DB] truncate">{track.artist}</p>
+                  {spotifySdkError && (
+                    <p className="text-xs text-[#FBBF24] mt-2">{spotifySdkError}</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="w-full h-full flex flex-col justify-between p-4 bg-[#0B0C10]">
+              <div className="flex-1 flex items-center justify-center">
+                {track.embedUrl ? (
+                  <iframe
+                    key={track.embedUrl}
+                    src={track.embedUrl}
+                    title={track.title}
+                    className="w-full max-w-2xl h-full rounded-lg border-0"
+                    allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                    loading="lazy"
+                  />
+                ) : (
+                  <div className="text-xs text-[#9CA3AF]">Unable to load Spotify embed.</div>
+                )}
+              </div>
+              {!spotifyPremiumReady && (
+                <div className="mt-2.5 flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07] text-xs text-[#9CA3AF]">
+                  <span>Connect Spotify Premium via PKCE for automatic timestamp sync.</span>
+                  <button
+                    type="button"
+                    onClick={onOpenConnectSpotify}
+                    className="text-[#FB923C] hover:text-white font-medium whitespace-nowrap"
+                  >
+                    Spotify PKCE
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        ) : track.platform === 'apple_music' && track.embedUrl ? (
+          <div className="w-full h-full flex items-center justify-center p-4 bg-[#0B0C10]">
+            <iframe
+              key={track.embedUrl}
+              src={track.embedUrl}
+              title={track.title}
+              className="w-full max-w-2xl h-full rounded-lg border-0 bg-transparent"
+              allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
+              sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
+            />
+          </div>
+        ) : track.platform === 'soundcloud' && track.embedUrl ? (
+          <div className="w-full h-full flex items-center justify-center p-4 bg-[#0B0C10]">
+            <iframe
+              key={track.embedUrl}
+              src={track.embedUrl}
+              title={track.title}
+              className="w-full max-w-2xl h-full rounded-lg border-0"
+              allow="autoplay"
+            />
+          </div>
+        ) : (
+          <div className="w-full h-full flex items-center justify-center text-xs text-[#9CA3AF]">
+            <Music className="w-4 h-4 mr-2" />
+            <span>Media source ready</span>
+          </div>
+        )}
+
+        {autoplayBlocked && track && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090A0D]/80 backdrop-blur-sm">
+            <button
+              type="button"
+              onClick={handleForceResync}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Join Live Audio at {formatDuration(displayPos)}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Floating Live Reactions */}
+        <div className="pointer-events-none absolute right-4 bottom-3 z-30 flex flex-col items-end gap-1.5">
+          {reactions.map((rx) => (
+            <div
+              key={rx.id}
+              className="animate-reaction flex items-center gap-1.5 text-sm font-medium text-white drop-shadow"
+            >
+              <span className="text-xl" aria-hidden="true">
+                {rx.emoji}
+              </span>
+              <span className="text-xs text-white/80">{rx.userName}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}

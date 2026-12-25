@@ -1,0 +1,24 @@
+[package]
+name = "soundroom"
+version = "0.1.0"
+description = "Hybrid real-time desktop listening rooms with WebRTC live audio streaming, YouTube search, Spotify PKCE library, and auto-updates"
+authors = ["Soundroom Contributors"]
+license = "MIT"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
