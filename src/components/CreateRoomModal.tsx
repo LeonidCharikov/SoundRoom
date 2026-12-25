@@ -1,11 +1,17 @@
 import { useState } from 'react';
-import { Loader2, X } from 'lucide-react';
+import { Loader2, Radio, Server, X } from 'lucide-react';
+import { apiUrl, getServerBaseUrl, isP2pHostMode } from '../lib/serverConfig';
+import { generateP2pRoomCode } from '../services/p2pRoomTransport';
 
 interface CreateRoomModalProps {
   open: boolean;
   defaultOwnerName: string;
   onClose: () => void;
-  onCreated: (code: string, meta: { name: string; isPublic: boolean }) => void;
+  onCreated: (
+    code: string,
+    meta: { name: string; isPublic: boolean; p2pRole?: 'host' | 'join' },
+  ) => void;
+  onOpenServerModal: () => void;
 }
 
 export function CreateRoomModal({
@@ -13,21 +19,37 @@ export function CreateRoomModal({
   defaultOwnerName,
   onClose,
   onCreated,
+  onOpenServerModal,
 }: CreateRoomModalProps) {
   const [name, setName] = useState('');
   const [isPublic, setIsPublic] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showServerShortcut, setShowServerShortcut] = useState(false);
 
   if (!open) return null;
+
+  const p2pMode = isP2pHostMode();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setShowServerShortcut(false);
+
+    const roomTitle = name.trim() || `${defaultOwnerName.trim() || 'Listener'}’s Studio`;
+
+    // Peer-Hosted desktop mode: room creator hosts directly with zero server setup
+    if (p2pMode) {
+      const code = generateP2pRoomCode();
+      setName('');
+      onCreated(code, { name: roomTitle, isPublic: false, p2pRole: 'host' });
+      onClose();
+      return;
+    }
+
     setCreating(true);
     try {
-      const roomTitle = name.trim() || `${defaultOwnerName.trim() || 'Listener'}’s Studio`;
-      const resp = await fetch('/api/rooms', {
+      const resp = await fetch(apiUrl('/api/rooms'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: roomTitle, isPublic }),
@@ -41,7 +63,13 @@ export function CreateRoomModal({
       onCreated(data.code, { name: data.name || roomTitle, isPublic });
       onClose();
     } catch {
-      setError('Network error while creating room.');
+      const target = getServerBaseUrl();
+      setError(
+        target
+          ? `Cannot reach Soundroom server at ${target}. Check that the server is running or switch to Peer Hosting.`
+          : 'Could not reach the Soundroom server.',
+      );
+      setShowServerShortcut(true);
     } finally {
       setCreating(false);
     }
@@ -70,6 +98,16 @@ export function CreateRoomModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {p2pMode && (
+            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B0C10] border border-white/[0.08] text-xs text-[#D1D5DB]">
+              <Radio className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                Hosted directly from your desktop app — share the 6-character room code with friends
+                so they can join peer-to-peer with no server URL needed.
+              </p>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label htmlFor="modal-room-name" className="block text-xs text-[#9CA3AF]">
               Room name
@@ -86,20 +124,35 @@ export function CreateRoomModal({
             />
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={isPublic}
-              onChange={(e) => setIsPublic(e.target.checked)}
-              className="rounded border-white/20 bg-[#0B0C10] accent-[#F97316]"
-            />
-            <span>Show in Rooms Directory</span>
-          </label>
+          {!p2pMode && (
+            <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isPublic}
+                onChange={(e) => setIsPublic(e.target.checked)}
+                className="rounded border-white/20 bg-[#0B0C10] accent-[#F97316]"
+              />
+              <span>Show in Rooms Directory</span>
+            </label>
+          )}
 
           {error && (
-            <p role="alert" className="text-xs text-[#F87171]">
-              {error}
-            </p>
+            <div role="alert" className="space-y-2">
+              <p className="text-xs text-[#F87171]">{error}</p>
+              {showServerShortcut && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenServerModal();
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#FB923C] hover:text-white transition-colors"
+                >
+                  <Server className="w-3.5 h-3.5" />
+                  <span>Open Hosting &amp; Relay Server Settings</span>
+                </button>
+              )}
+            </div>
           )}
 
           <div className="flex items-center justify-end gap-2 pt-1">
@@ -116,7 +169,7 @@ export function CreateRoomModal({
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors disabled:opacity-50"
             >
               {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Create Room</span>
+              <span>{p2pMode ? 'Host Room' : 'Create Room'}</span>
             </button>
           </div>
         </form>

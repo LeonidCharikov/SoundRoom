@@ -22,6 +22,7 @@ import { DesktopSidebar } from './components/DesktopSidebar';
 import { HybridStagePlayer } from './components/HybridStagePlayer';
 import { PlatformGuide, type GuideTopicId } from './components/PlatformGuide';
 import { RoomSidebar } from './components/RoomSidebar';
+import { ServerSettingsModal } from './components/ServerSettingsModal';
 import { SpotifyConnectModal } from './components/SpotifyConnectModal';
 import { UpdatesModal } from './components/UpdatesModal';
 import { WebRtcLiveStage } from './components/WebRtcLiveStage';
@@ -29,6 +30,13 @@ import { useRoomSocket } from './hooks/useRoomSocket';
 import { useSpotifyAuth } from './hooks/useSpotifyAuth';
 import { useWebRTCStream } from './hooks/useWebRTCStream';
 import { getOrCreateLocalUser, saveLocalUserName } from './lib/platformMeta';
+import {
+  apiUrl,
+  getInviteBaseUrl,
+  getServerBaseUrl,
+  isP2pHostMode,
+  needsDesktopServerSetup,
+} from './lib/serverConfig';
 import { updaterService, type UpdaterState } from './services/updaterService';
 import {
   closeWindow,
@@ -57,7 +65,7 @@ export default function App() {
 
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(() => readRoomCodeFromUrl());
   const [pendingRoomMeta, setPendingRoomMeta] = useState<
-    { name?: string; isPublic?: boolean } | undefined
+    { name?: string; isPublic?: boolean; p2pRole?: 'host' | 'join' } | undefined
   >(undefined);
 
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
@@ -66,6 +74,8 @@ export default function App() {
   const [spotifyModalOpen, setSpotifyModalOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [updatesModalOpen, setUpdatesModalOpen] = useState(false);
+  const [serverModalOpen, setServerModalOpen] = useState(false);
+  const [serverBaseUrl, setServerBaseUrl] = useState(() => getServerBaseUrl());
   const [guideOpen, setGuideOpen] = useState(false);
   const [guideTopic, setGuideTopic] = useState<GuideTopicId>('cross-platform');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -99,12 +109,20 @@ export default function App() {
     };
   }, []);
 
-  // Keep left-rail active rooms list live
+  const p2pHostMode = isP2pHostMode();
+
+  // Keep left-rail active rooms list live (skipped in Peer-Hosted mode where rooms are direct P2P)
   useEffect(() => {
+    if (p2pHostMode || needsDesktopServerSetup()) {
+      setPublicRooms([]);
+      setLoadingRooms(false);
+      return;
+    }
+
     let active = true;
     const fetchRooms = async () => {
       try {
-        const resp = await fetch('/api/rooms');
+        const resp = await fetch(apiUrl('/api/rooms'));
         if (resp.ok && active) {
           const data = (await resp.json()) as { rooms?: PublicRoomSummary[] };
           setPublicRooms(data.rooms ?? []);
@@ -122,7 +140,7 @@ export default function App() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [activeRoomCode]);
+  }, [activeRoomCode, serverBaseUrl]);
 
   const {
     roomState,
@@ -145,9 +163,11 @@ export default function App() {
     roomCode: activeRoomCode,
     roomName: pendingRoomMeta?.name,
     isPublic: pendingRoomMeta?.isPublic,
+    p2pRole: pendingRoomMeta?.p2pRole ?? 'join',
     userId,
     userName,
     spotifyConnected: spotifyAuth.status.connected,
+    serverBaseUrl,
   });
 
   const webrtc = useWebRTCStream({
@@ -183,7 +203,7 @@ export default function App() {
   }, []);
 
   const handleEnterRoom = useCallback(
-    (code: string, meta?: { name?: string; isPublic?: boolean }) => {
+    (code: string, meta?: { name?: string; isPublic?: boolean; p2pRole?: 'host' | 'join' }) => {
       if (activeRoomCode && activeRoomCode !== code) {
         webrtc.stopBroadcast();
       }
@@ -211,9 +231,11 @@ export default function App() {
 
   const handleCopyInvite = useCallback(async () => {
     if (!activeRoomCode) return;
-    const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(activeRoomCode)}`;
+    const textToCopy = isP2pHostMode()
+      ? activeRoomCode
+      : `${getInviteBaseUrl()}/?room=${encodeURIComponent(activeRoomCode)}`;
     try {
-      await navigator.clipboard.writeText(inviteUrl);
+      await navigator.clipboard.writeText(textToCopy);
       setCopiedInvite(true);
       window.setTimeout(() => setCopiedInvite(false), 2000);
     } catch {
@@ -386,12 +408,12 @@ export default function App() {
                 {copiedInvite ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    <span>Invite Copied</span>
+                    <span>{p2pHostMode ? 'Code Copied' : 'Invite Copied'}</span>
                   </>
                 ) : (
                   <>
                     <Link2 className="w-3.5 h-3.5" />
-                    <span>Copy Invite</span>
+                    <span>{p2pHostMode ? 'Copy Code' : 'Copy Invite'}</span>
                   </>
                 )}
               </button>
@@ -454,13 +476,19 @@ export default function App() {
             userName={userName}
             spotifyAuth={spotifyAuth.status}
             currentVersion={updaterState.currentVersion}
-            updateAvailable={updaterState.status === 'available'}
+            updateAvailable={
+              updaterState.status === 'available' || updaterState.status === 'downloading'
+            }
+            serverBaseUrl={serverBaseUrl}
+            p2pHostMode={p2pHostMode}
+            needsServerSetup={needsDesktopServerSetup()}
             onSelectHome={handleSelectHome}
             onSelectGuide={() => handleOpenGuide('cross-platform')}
             onEnterRoom={handleEnterRoom}
             onOpenCreateModal={() => setCreateModalOpen(true)}
             onOpenSpotifyModal={() => setSpotifyModalOpen(true)}
             onOpenUpdatesModal={() => setUpdatesModalOpen(true)}
+            onOpenServerModal={() => setServerModalOpen(true)}
             onChangeUserName={handleChangeUserName}
           />
         </div>
@@ -476,7 +504,12 @@ export default function App() {
                 userName={userName}
                 spotifyAuth={spotifyAuth.status}
                 currentVersion={updaterState.currentVersion}
-                updateAvailable={updaterState.status === 'available'}
+                updateAvailable={
+                  updaterState.status === 'available' || updaterState.status === 'downloading'
+                }
+                serverBaseUrl={serverBaseUrl}
+                p2pHostMode={p2pHostMode}
+                needsServerSetup={needsDesktopServerSetup()}
                 onSelectHome={handleSelectHome}
                 onSelectGuide={() => handleOpenGuide('cross-platform')}
                 onEnterRoom={handleEnterRoom}
@@ -491,6 +524,10 @@ export default function App() {
                 onOpenUpdatesModal={() => {
                   setMobileNavOpen(false);
                   setUpdatesModalOpen(true);
+                }}
+                onOpenServerModal={() => {
+                  setMobileNavOpen(false);
+                  setServerModalOpen(true);
                 }}
                 onChangeUserName={handleChangeUserName}
               />
@@ -520,6 +557,7 @@ export default function App() {
             <DesktopHomeView
               publicRooms={publicRooms}
               loadingRooms={loadingRooms}
+              p2pHostMode={p2pHostMode}
               spotifyAuth={spotifyAuth.status}
               onEnterRoom={handleEnterRoom}
               onOpenCreateModal={() => setCreateModalOpen(true)}
@@ -735,6 +773,7 @@ export default function App() {
         defaultOwnerName={userName}
         onClose={() => setCreateModalOpen(false)}
         onCreated={(code, meta) => handleEnterRoom(code, meta)}
+        onOpenServerModal={() => setServerModalOpen(true)}
       />
 
       <SpotifyConnectModal
@@ -765,6 +804,12 @@ export default function App() {
         open={updatesModalOpen}
         state={updaterState}
         onClose={() => setUpdatesModalOpen(false)}
+      />
+
+      <ServerSettingsModal
+        open={serverModalOpen}
+        onClose={() => setServerModalOpen(false)}
+        onSaved={(nextUrl) => setServerBaseUrl(nextUrl)}
       />
 
       <OfflineIndicator />

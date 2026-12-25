@@ -7,6 +7,7 @@ import {
   getPlatformLabel,
   getSyncModeLabel,
 } from '../lib/platformMeta';
+import { resolveMediaAssetUrl } from '../lib/serverConfig';
 import type { PlaybackState, RoomReaction, SpotifyAuthStatus, TrackItem } from '../types';
 
 declare global {
@@ -723,7 +724,7 @@ export function HybridStagePlayer({
             </div>
             <audio
               ref={audioRef}
-              src={track.audioUrl ?? undefined}
+              src={resolveMediaAssetUrl(track.audioUrl) ?? undefined}
               preload="auto"
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;

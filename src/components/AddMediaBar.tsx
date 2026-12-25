@@ -17,6 +17,14 @@ import {
 } from 'lucide-react';
 import type { BroadcastCaptureMode } from '../hooks/useWebRTCStream';
 import { DEFAULT_TRACK_ART, formatDuration, getPlatformLabel } from '../lib/platformMeta';
+import { apiUrl, isP2pHostMode } from '../lib/serverConfig';
+import {
+  fetchSpotifyLikedTracks,
+  fetchSpotifyPlaylists,
+  fetchSpotifyPlaylistTracks,
+  resolveMedia,
+  searchCatalog,
+} from '../services/clientMediaApi';
 import type {
   LiveStreamInfo,
   ResolvedMediaDraft,
@@ -115,34 +123,16 @@ export function AddMediaBar({
       setLibraryError(null);
       try {
         if (section === 'playlists') {
-          const resp = await fetch('/api/spotify/playlists', {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const data = (await resp.json()) as {
-            playlists?: SpotifyPlaylistSummary[];
-            error?: string;
-          };
-          if (!resp.ok) {
-            setLibraryError(data.error || 'Could not load Spotify playlists.');
-            return;
-          }
-          setPlaylists(data.playlists ?? []);
+          const items = await fetchSpotifyPlaylists(token);
+          setPlaylists(items);
         } else {
-          const resp = await fetch('/api/spotify/liked', {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          const data = (await resp.json()) as {
-            tracks?: ResolvedMediaDraft[];
-            error?: string;
-          };
-          if (!resp.ok) {
-            setLibraryError(data.error || 'Could not load Liked Songs.');
-            return;
-          }
-          setLikedTracks(data.tracks ?? []);
+          const tracks = await fetchSpotifyLikedTracks(token);
+          setLikedTracks(tracks);
         }
-      } catch {
-        setLibraryError('Network error while loading your Spotify library.');
+      } catch (err) {
+        setLibraryError(
+          err instanceof Error ? err.message : 'Network error while loading your Spotify library.',
+        );
       } finally {
         setLoadingLibrary(false);
       }
@@ -161,18 +151,12 @@ export function AddMediaBar({
     setLoadingLibrary(true);
     setLibraryError(null);
     try {
-      const resp = await fetch(
-        `/api/spotify/playlists/${encodeURIComponent(playlist.id)}/tracks`,
-        { headers: { Authorization: `Bearer ${token}` } },
+      const tracks = await fetchSpotifyPlaylistTracks(playlist.id, token);
+      setPlaylistTracks(tracks);
+    } catch (err) {
+      setLibraryError(
+        err instanceof Error ? err.message : 'Network error while loading playlist tracks.',
       );
-      const data = (await resp.json()) as { tracks?: ResolvedMediaDraft[]; error?: string };
-      if (!resp.ok) {
-        setLibraryError(data.error || 'Unable to load playlist tracks.');
-        return;
-      }
-      setPlaylistTracks(data.tracks ?? []);
-    } catch {
-      setLibraryError('Network error while loading playlist tracks.');
     } finally {
       setLoadingLibrary(false);
     }
@@ -205,26 +189,14 @@ export function AddMediaBar({
     setLinkError(null);
     setResolving(true);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       const token = await getSpotifyToken();
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
-
-      const resp = await fetch('/api/resolve', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ url: targetUrl }),
-      });
-      const data = (await resp.json()) as { track?: ResolvedMediaDraft; error?: string };
-      if (!resp.ok || !data.track) {
-        setLinkError(data.error || 'Could not resolve that media link.');
-        return;
-      }
-      onAddTrack(data.track, playImmediately);
+      const track = await resolveMedia(targetUrl, token);
+      onAddTrack(track, playImmediately);
       setUrlInput('');
-    } catch {
-      setLinkError('Network error while resolving link.');
+    } catch (err) {
+      setLinkError(
+        err instanceof Error ? err.message : 'Network error while resolving link.',
+      );
     } finally {
       setResolving(false);
     }
@@ -244,30 +216,20 @@ export function AddMediaBar({
     setSearching(true);
     setHasSearched(true);
     try {
-      const headers: Record<string, string> = {};
+      let token: string | null = null;
       if (searchSource === 'spotify') {
-        const token = await getSpotifyToken();
+        token = await getSpotifyToken();
         if (!token) {
           onOpenConnectSpotify();
           setSearching(false);
           return;
         }
-        headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const resp = await fetch(
-        `/api/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(searchSource)}`,
-        { headers },
-      );
-      const data = (await resp.json()) as { results?: ResolvedMediaDraft[]; error?: string };
-      if (!resp.ok) {
-        setSearchError(data.error || 'Search failed.');
-        setSearchResults([]);
-        return;
-      }
-      setSearchResults(data.results ?? []);
-    } catch {
-      setSearchError('Network error while searching catalog.');
+      const results = await searchCatalog(q, searchSource, token);
+      setSearchResults(results);
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'Network error while searching catalog.');
       setSearchResults([]);
     } finally {
       setSearching(false);
@@ -278,6 +240,14 @@ export function AddMediaBar({
     if (!file) return;
     setUploadError(null);
 
+    if (isP2pHostMode()) {
+      setUploadError(
+        'In Peer-Hosted desktop mode, play local audio files via the Live WebRTC tab (Share Desktop Audio) so everyone hears them instantly in stereo, or connect an optional Relay Server for file uploads.',
+      );
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     if (file.size > 15 * 1024 * 1024) {
       setUploadError('Audio file must be 15 MB or smaller.');
       return;
@@ -286,7 +256,7 @@ export function AddMediaBar({
     const mime = file.type || 'audio/mpeg';
     setUploading(true);
     try {
-      const resp = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/upload`, {
+      const resp = await fetch(apiUrl(`/api/rooms/${encodeURIComponent(roomCode)}/upload`), {
         method: 'POST',
         headers: {
           'Content-Type': mime,

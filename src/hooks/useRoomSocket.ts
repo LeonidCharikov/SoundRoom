@@ -1,4 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isP2pHostMode, wsUrl } from '../lib/serverConfig';
+import {
+  createP2pHostRoom,
+  joinP2pHostedRoom,
+  type P2pTransportHandle,
+} from '../services/p2pRoomTransport';
 import type {
   ClientWsMessage,
   ResolvedMediaDraft,
@@ -19,13 +25,24 @@ interface UseRoomSocketOptions {
   roomCode: string | null;
   roomName?: string;
   isPublic?: boolean;
+  p2pRole?: 'host' | 'join';
   userId: string;
   userName: string;
   spotifyConnected: boolean;
+  serverBaseUrl?: string;
 }
 
 export function useRoomSocket(options: UseRoomSocketOptions) {
-  const { roomCode, roomName, isPublic, userId, userName, spotifyConnected } = options;
+  const {
+    roomCode,
+    roomName,
+    isPublic,
+    p2pRole = 'join',
+    userId,
+    userName,
+    spotifyConnected,
+    serverBaseUrl,
+  } = options;
 
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
@@ -34,6 +51,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   const [socketError, setSocketError] = useState<string | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
+  const p2pRef = useRef<P2pTransportHandle | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
   const attemptRef = useRef(0);
@@ -43,6 +61,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   latestProfileRef.current = { userId, userName, spotifyConnected, roomName, isPublic };
 
   const sendMessage = useCallback((payload: ClientWsMessage) => {
+    if (p2pRef.current) {
+      p2pRef.current.send(payload);
+      return;
+    }
     const ws = socketRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
@@ -63,6 +85,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     if (!roomCode) {
       setRoomState(null);
       setConnectionState('disconnected');
+      setSocketError(null);
       return;
     }
 
@@ -79,14 +102,208 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
     };
 
+    const handleServerMessage = (msg: ServerWsMessage) => {
+      if (cancelled) return;
+
+      if (msg.type === 'sync:pong') {
+        const now = Date.now();
+        const rtt = Math.max(0, now - msg.clientTimeMs);
+        const estimatedServerNow = msg.serverTimeMs + rtt / 2;
+        setClockOffsetMs(estimatedServerNow - now);
+        return;
+      }
+
+      if (msg.type === 'room:state') {
+        setClockOffsetMs(msg.state.serverTimeMs - Date.now());
+        setRoomState(msg.state);
+        return;
+      }
+
+      if (msg.type === 'room:users') {
+        setRoomState((prev) =>
+          prev
+            ? {
+                ...prev,
+                users: msg.users,
+                hostUserId: msg.hostUserId,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      if (msg.type === 'queue:updated') {
+        setClockOffsetMs(msg.serverTimeMs - Date.now());
+        setRoomState((prev) =>
+          prev
+            ? {
+                ...prev,
+                queue: msg.queue,
+                playback: msg.playback,
+                serverTimeMs: msg.serverTimeMs,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      if (msg.type === 'playback:sync') {
+        setClockOffsetMs(msg.serverTimeMs - Date.now());
+        setRoomState((prev) =>
+          prev
+            ? {
+                ...prev,
+                playback: msg.playback,
+                serverTimeMs: msg.serverTimeMs,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      if (msg.type === 'room:settings_updated') {
+        setRoomState((prev) =>
+          prev
+            ? {
+                ...prev,
+                settings: msg.settings,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      if (msg.type === 'webrtc:stream_updated') {
+        setRoomState((prev) =>
+          prev
+            ? {
+                ...prev,
+                liveStream: msg.liveStream,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      if (
+        msg.type === 'webrtc:peer_join' ||
+        msg.type === 'webrtc:offer' ||
+        msg.type === 'webrtc:answer' ||
+        msg.type === 'webrtc:ice'
+      ) {
+        for (const listener of signalListenersRef.current) {
+          listener(msg);
+        }
+        return;
+      }
+
+      if (msg.type === 'chat:message') {
+        setRoomState((prev) => {
+          if (!prev) return prev;
+          if (prev.messages.some((m) => m.id === msg.message.id)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            messages: [...prev.messages.slice(-119), msg.message],
+          };
+        });
+        return;
+      }
+
+      if (msg.type === 'reaction:burst') {
+        setReactions((prev) => {
+          if (prev.some((r) => r.id === msg.reaction.id)) return prev;
+          return [...prev.slice(-14), msg.reaction];
+        });
+        window.setTimeout(() => {
+          setReactions((prev) => prev.filter((r) => r.id !== msg.reaction.id));
+        }, 2500);
+        return;
+      }
+
+      if (msg.type === 'error') {
+        setSocketError(msg.message);
+        window.setTimeout(() => {
+          setSocketError((cur) => (cur === msg.message ? null : cur));
+        }, 4500);
+      }
+    };
+
+    // Zero-setup Peer-Hosted mode for standalone desktop builds
+    if (isP2pHostMode()) {
+      setConnectionState('connecting');
+      setSocketError(null);
+      const profile = latestProfileRef.current;
+
+      const callbacks = {
+        onOpen: () => {
+          if (cancelled) return;
+          setConnectionState('connected');
+          setSocketError(null);
+
+          const currentProfile = latestProfileRef.current;
+          p2pRef.current?.send({
+            type: 'room:join',
+            roomCode,
+            roomName: currentProfile.roomName,
+            isPublic: currentProfile.isPublic,
+            userId: currentProfile.userId,
+            userName: currentProfile.userName,
+            spotifyConnected: currentProfile.spotifyConnected,
+          });
+          p2pRef.current?.send({
+            type: 'sync:ping',
+            clientTimeMs: Date.now(),
+          });
+
+          pingTimerRef.current = window.setInterval(() => {
+            p2pRef.current?.send({
+              type: 'sync:ping',
+              clientTimeMs: Date.now(),
+            });
+          }, 15_000);
+        },
+        onMessage: handleServerMessage,
+        onClose: () => {
+          cleanupTimers();
+          if (cancelled) return;
+          setConnectionState('disconnected');
+        },
+        onError: (message: string) => {
+          if (cancelled) return;
+          setSocketError(message);
+        },
+      };
+
+      const handle =
+        p2pRole === 'host'
+          ? createP2pHostRoom(
+              roomCode,
+              { name: profile.roomName, isPublic: profile.isPublic },
+              callbacks,
+            )
+          : joinP2pHostedRoom(roomCode, callbacks);
+
+      p2pRef.current = handle;
+
+      return () => {
+        cancelled = true;
+        cleanupTimers();
+        handle.close();
+        if (p2pRef.current === handle) {
+          p2pRef.current = null;
+        }
+      };
+    }
+
+    // Relay Server / Web WebSocket mode
     const connect = () => {
       if (cancelled) return;
       cleanupTimers();
       setConnectionState(attemptRef.current === 0 ? 'connecting' : 'reconnecting');
 
-      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProtocol}//${window.location.host}/ws`;
-      const ws = new WebSocket(wsUrl);
+      const ws = new WebSocket(wsUrl('/ws'));
       socketRef.current = ws;
 
       ws.onopen = () => {
@@ -132,135 +349,11 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
 
       ws.onmessage = (event) => {
         if (cancelled) return;
-        let msg: ServerWsMessage;
         try {
-          msg = JSON.parse(String(event.data)) as ServerWsMessage;
+          const msg = JSON.parse(String(event.data)) as ServerWsMessage;
+          handleServerMessage(msg);
         } catch {
-          return;
-        }
-
-        if (msg.type === 'sync:pong') {
-          const now = Date.now();
-          const rtt = Math.max(0, now - msg.clientTimeMs);
-          const estimatedServerNow = msg.serverTimeMs + rtt / 2;
-          setClockOffsetMs(estimatedServerNow - now);
-          return;
-        }
-
-        if (msg.type === 'room:state') {
-          setClockOffsetMs(msg.state.serverTimeMs - Date.now());
-          setRoomState(msg.state);
-          return;
-        }
-
-        if (msg.type === 'room:users') {
-          setRoomState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  users: msg.users,
-                  hostUserId: msg.hostUserId,
-                }
-              : prev,
-          );
-          return;
-        }
-
-        if (msg.type === 'queue:updated') {
-          setClockOffsetMs(msg.serverTimeMs - Date.now());
-          setRoomState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  queue: msg.queue,
-                  playback: msg.playback,
-                  serverTimeMs: msg.serverTimeMs,
-                }
-              : prev,
-          );
-          return;
-        }
-
-        if (msg.type === 'playback:sync') {
-          setClockOffsetMs(msg.serverTimeMs - Date.now());
-          setRoomState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  playback: msg.playback,
-                  serverTimeMs: msg.serverTimeMs,
-                }
-              : prev,
-          );
-          return;
-        }
-
-        if (msg.type === 'room:settings_updated') {
-          setRoomState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  settings: msg.settings,
-                }
-              : prev,
-          );
-          return;
-        }
-
-        if (msg.type === 'webrtc:stream_updated') {
-          setRoomState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  liveStream: msg.liveStream,
-                }
-              : prev,
-          );
-          return;
-        }
-
-        if (
-          msg.type === 'webrtc:peer_join' ||
-          msg.type === 'webrtc:offer' ||
-          msg.type === 'webrtc:answer' ||
-          msg.type === 'webrtc:ice'
-        ) {
-          for (const listener of signalListenersRef.current) {
-            listener(msg);
-          }
-          return;
-        }
-
-        if (msg.type === 'chat:message') {
-          setRoomState((prev) => {
-            if (!prev) return prev;
-            if (prev.messages.some((m) => m.id === msg.message.id)) {
-              return prev;
-            }
-            return {
-              ...prev,
-              messages: [...prev.messages.slice(-119), msg.message],
-            };
-          });
-          return;
-        }
-
-        if (msg.type === 'reaction:burst') {
-          setReactions((prev) => {
-            if (prev.some((r) => r.id === msg.reaction.id)) return prev;
-            return [...prev.slice(-14), msg.reaction];
-          });
-          window.setTimeout(() => {
-            setReactions((prev) => prev.filter((r) => r.id !== msg.reaction.id));
-          }, 2500);
-          return;
-        }
-
-        if (msg.type === 'error') {
-          setSocketError(msg.message);
-          window.setTimeout(() => {
-            setSocketError((cur) => (cur === msg.message ? null : cur));
-          }, 4500);
+          // Ignore malformed messages
         }
       };
 
@@ -288,7 +381,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         socketRef.current = null;
       }
     };
-  }, [roomCode]);
+  }, [roomCode, p2pRole, serverBaseUrl]);
 
   useEffect(() => {
     if (connectionState !== 'connected') return;

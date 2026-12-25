@@ -8,6 +8,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Server,
   Settings2,
 } from 'lucide-react';
 import { getInitials } from '../lib/platformMeta';
@@ -21,12 +22,16 @@ interface DesktopSidebarProps {
   spotifyAuth: SpotifyAuthStatus;
   currentVersion: string;
   updateAvailable: boolean;
+  serverBaseUrl: string;
+  p2pHostMode: boolean;
+  needsServerSetup: boolean;
   onSelectHome: () => void;
   onSelectGuide: () => void;
   onEnterRoom: (roomCode: string) => void;
   onOpenCreateModal: () => void;
   onOpenSpotifyModal: () => void;
   onOpenUpdatesModal: () => void;
+  onOpenServerModal: () => void;
   onChangeUserName: (name: string) => void;
 }
 
@@ -38,12 +43,16 @@ export function DesktopSidebar({
   spotifyAuth,
   currentVersion,
   updateAvailable,
+  serverBaseUrl,
+  p2pHostMode,
+  needsServerSetup,
   onSelectHome,
   onSelectGuide,
   onEnterRoom,
   onOpenCreateModal,
   onOpenSpotifyModal,
   onOpenUpdatesModal,
+  onOpenServerModal,
   onChangeUserName,
 }: DesktopSidebarProps) {
   const [quickCode, setQuickCode] = useState('');
@@ -139,7 +148,11 @@ export function DesktopSidebar({
         </div>
 
         {publicRooms.length === 0 ? (
-          <p className="px-2 py-3 text-xs text-[#6B7280]">No open rooms yet.</p>
+          <p className="px-2 py-3 text-xs text-[#6B7280]">
+            {p2pHostMode
+              ? 'Host a room or enter a friend’s code above.'
+              : 'No open rooms yet.'}
+          </p>
         ) : (
           publicRooms.map((room) => {
             const isActive = activeRoomCode === room.code;
@@ -202,21 +215,53 @@ export function DesktopSidebar({
 
         <button
           type="button"
-          onClick={onOpenUpdatesModal}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.07] rounded-md transition-colors"
+          onClick={onOpenServerModal}
+          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[#14161C] hover:bg-[#1C1F27] border rounded-md transition-colors ${
+            needsServerSetup ? 'border-[#F97316]/50' : 'border-white/[0.07]'
+          }`}
         >
           <span className="inline-flex items-center gap-1.5 text-[#D1D5DB] truncate">
-            <RefreshCw className="w-3 h-3 text-[#9CA3AF] shrink-0" />
-            <span className="truncate">Updates</span>
+            <Server
+              className={`w-3 h-3 shrink-0 ${
+                needsServerSetup ? 'text-[#FB923C]' : 'text-[#9CA3AF]'
+              }`}
+            />
+            <span className="truncate">Hosting</span>
           </span>
           <span
-            className={`font-mono text-[11px] tabular-nums whitespace-nowrap shrink-0 ${
-              updateAvailable ? 'text-[#FB923C] font-semibold' : 'text-[#6B7280]'
+            className={`font-mono text-[11px] truncate max-w-[100px] ${
+              needsServerSetup
+                ? 'text-[#FB923C] font-semibold'
+                : p2pHostMode
+                  ? 'text-[#34D399]'
+                  : 'text-[#6B7280]'
             }`}
           >
-            {updateAvailable ? 'New' : `v${currentVersion}`}
+            {needsServerSetup
+              ? 'Setup'
+              : p2pHostMode
+                ? 'Peer Hosted'
+                : serverBaseUrl
+                  ? serverBaseUrl.replace(/^https?:\/\//, '')
+                  : 'Built-in'}
           </span>
         </button>
+
+        {updateAvailable && (
+          <button
+            type="button"
+            onClick={onOpenUpdatesModal}
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#34D399]/60 rounded-md transition-colors shadow-[0_0_12px_rgba(16,185,129,0.2)]"
+          >
+            <span className="inline-flex items-center gap-1.5 text-[#ECFDF5] font-semibold truncate">
+              <RefreshCw className="w-3 h-3 text-[#34D399] shrink-0" />
+              <span className="truncate">Update Available</span>
+            </span>
+            <span className="font-mono text-[11px] tabular-nums font-semibold text-[#34D399] whitespace-nowrap shrink-0">
+              Install
+            </span>
+          </button>
+        )}
 
         {editingProfile ? (
           <form onSubmit={handleSaveName} className="flex items-center gap-1.5">

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiUrl, isP2pHostMode, isTauriOrigin } from '../lib/serverConfig';
 import type { SpotifyAuthStatus } from '../types';
 
 const SPOTIFY_CLIENT_ID_KEY = 'soundroom_spotify_client_id';
 const SPOTIFY_SESSION_KEY = 'soundroom_spotify_session_v1';
 const SPOTIFY_AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
 const SPOTIFY_TOKEN_URL = 'https://accounts.spotify.com/api/token';
+const DESKTOP_SPOTIFY_REDIRECT_URI = 'http://127.0.0.1:43821/callback';
 const SPOTIFY_SCOPES = [
   'streaming',
   'user-read-email',
@@ -15,6 +17,49 @@ const SPOTIFY_SCOPES = [
   'playlist-read-collaborative',
   'user-library-read',
 ].join(' ');
+
+interface TauriRuntimeBridge {
+  __TAURI_INTERNALS__?: {
+    invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  };
+  __TAURI__?: {
+    event?: {
+      listen?: <T = unknown>(
+        eventName: string,
+        handler: (event: { payload: T }) => void,
+      ) => Promise<() => void>;
+    };
+  };
+}
+
+interface SpotifyLoopbackPayload {
+  code?: string | null;
+  state?: string | null;
+  error?: string | null;
+}
+
+function getTauriBridge(): TauriRuntimeBridge {
+  return window as unknown as TauriRuntimeBridge;
+}
+
+function hasTauriLoopback(): boolean {
+  return typeof getTauriBridge().__TAURI_INTERNALS__?.invoke === 'function';
+}
+
+function computeSpotifyRedirectUri(): string {
+  if (isTauriOrigin() || hasTauriLoopback()) {
+    return DESKTOP_SPOTIFY_REDIRECT_URI;
+  }
+  // Spotify RFC 8252 rejects "http://localhost:..." as insecure; rewrite to 127.0.0.1 if on local HTTP
+  if (
+    window.location.protocol === 'http:' &&
+    window.location.hostname.toLowerCase() === 'localhost'
+  ) {
+    const portPart = window.location.port ? `:${window.location.port}` : '';
+    return `http://127.0.0.1${portPart}/auth-callback.html`;
+  }
+  return `${window.location.origin}/auth-callback.html`;
+}
 
 interface PkcePendingFlow {
   state: string;
@@ -122,7 +167,7 @@ export function useSpotifyAuth() {
   const pollTimerRef = useRef<number | null>(null);
 
   const effectiveClientId = (customClientId || defaultClientId).trim();
-  const redirectUri = `${window.location.origin}/auth-callback.html`;
+  const redirectUri = computeSpotifyRedirectUri();
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -236,8 +281,9 @@ export function useSpotifyAuth() {
   }, [fetchProfile, getAccessToken]);
 
   useEffect(() => {
+    if (isP2pHostMode()) return;
     let active = true;
-    fetch('/api/config')
+    fetch(apiUrl('/api/config'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { defaultSpotifyClientId?: string } | null) => {
         if (active && data?.defaultSpotifyClientId) {
@@ -353,9 +399,39 @@ export function useSpotifyAuth() {
     };
 
     window.addEventListener('message', handleMessage);
+
+    let unlistenTauri: (() => void) | null = null;
+    const listen = getTauriBridge().__TAURI__?.event?.listen;
+    if (typeof listen === 'function') {
+      void listen<SpotifyLoopbackPayload>('soundroom://spotify-oauth-callback', (event) => {
+        const payload = event.payload || {};
+        const pending = pendingFlowRef.current;
+        pendingFlowRef.current = null;
+
+        if (payload.error) {
+          setConnecting(false);
+          setError(payload.error === 'access_denied' ? 'Spotify sign-in cancelled.' : payload.error);
+          return;
+        }
+
+        const code = typeof payload.code === 'string' ? payload.code : '';
+        const incomingState = typeof payload.state === 'string' ? payload.state : '';
+        if (!pending || !code || incomingState !== pending.state) {
+          setConnecting(false);
+          setError('Security state mismatch. Please try connecting again.');
+          return;
+        }
+
+        void exchangePkceCode(code, pending);
+      }).then((fn) => {
+        unlistenTauri = fn;
+      });
+    }
+
     return () => {
       window.removeEventListener('message', handleMessage);
       stopPolling();
+      if (unlistenTauri) unlistenTauri();
     };
   }, [exchangePkceCode, stopPolling]);
 
@@ -397,8 +473,17 @@ export function useSpotifyAuth() {
           scope: SPOTIFY_SCOPES,
         });
 
+        const authorizeUrl = `${SPOTIFY_AUTHORIZE_URL}?${params.toString()}`;
+
+        // In Tauri desktop, launch a local RFC 8252 127.0.0.1 loopback server and open system browser
+        const invoke = getTauriBridge().__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke === 'function') {
+          await invoke('start_spotify_oauth_loopback', { authUrl: authorizeUrl });
+          return;
+        }
+
         const popup = window.open(
-          `${SPOTIFY_AUTHORIZE_URL}?${params.toString()}`,
+          authorizeUrl,
           'spotify_pkce_popup',
           'width=560,height=720',
         );

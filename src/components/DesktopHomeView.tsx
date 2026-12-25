@@ -7,6 +7,7 @@ import type { GuideTopicId } from './PlatformGuide';
 interface DesktopHomeViewProps {
   publicRooms: PublicRoomSummary[];
   loadingRooms: boolean;
+  p2pHostMode: boolean;
   spotifyAuth: SpotifyAuthStatus;
   onEnterRoom: (roomCode: string) => void;
   onOpenCreateModal: () => void;
@@ -17,6 +18,7 @@ interface DesktopHomeViewProps {
 export function DesktopHomeView({
   publicRooms,
   loadingRooms,
+  p2pHostMode,
   spotifyAuth,
   onEnterRoom,
   onOpenCreateModal,
@@ -144,9 +146,13 @@ export function DesktopHomeView({
             </div>
           ) : publicRooms.length === 0 ? (
             <div className="p-8 rounded-xl bg-[#14171F] border border-white/[0.08] text-center space-y-2">
-              <p className="text-sm font-medium text-white">No open rooms right now</p>
+              <p className="text-sm font-medium text-white">
+                {p2pHostMode ? 'Peer-Hosted Desktop Mode Ready' : 'No open rooms right now'}
+              </p>
               <p className="text-xs text-[#9CA3AF]">
-                Start a new listening room to stream desktop audio or sync a shared queue.
+                {p2pHostMode
+                  ? 'Host a room directly from your computer and share the 6-character code, or enter a friend’s code above to join peer-to-peer.'
+                  : 'Start a new listening room to stream desktop audio or sync a shared queue.'}
               </p>
               <button
                 type="button"
@@ -154,7 +160,7 @@ export function DesktopHomeView({
                 className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Create First Room</span>
+                <span>{p2pHostMode ? 'Host a Room' : 'Create First Room'}</span>
               </button>
             </div>
           ) : (

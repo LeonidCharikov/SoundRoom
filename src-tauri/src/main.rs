@@ -1,8 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::process::Command;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
+
+const SPOTIFY_LOOPBACK_ADDR: &str = "127.0.0.1:43821";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +24,213 @@ struct UpdateProgressPayload {
     downloaded: u64,
     total: Option<u64>,
     percent: Option<u8>,
+}
+
+#[derive(Clone, Serialize)]
+struct SpotifyOAuthCallbackPayload {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+fn is_allowed_music_url(raw: &str) -> bool {
+    if !raw.starts_with("https://") || raw.len() > 2048 {
+        return false;
+    }
+    let after_scheme = &raw["https://".len()..];
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "www.youtube.com"
+            | "youtube.com"
+            | "open.spotify.com"
+            | "itunes.apple.com"
+            | "soundcloud.com"
+    )
+}
+
+#[tauri::command]
+async fn proxy_http_get(url: String) -> Result<String, String> {
+    if !is_allowed_music_url(&url) {
+        return Err("Blocked URL host.".to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get(&url)
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .send()
+        .await
+        .map_err(|e| format!("Network request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Upstream returned HTTP {}", resp.status().as_u16()));
+    }
+
+    resp.text()
+        .await
+        .map_err(|e| format!("Failed to read response: {e}"))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = &input[i + 1..i + 3];
+            if let Ok(val) = u8::from_str_radix(hex, 16) {
+                out.push(val);
+                i += 3;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_oauth_query(request_line: &str) -> SpotifyOAuthCallbackPayload {
+    let mut code = None;
+    let mut state = None;
+    let mut error = None;
+
+    let path_and_query = request_line.split_whitespace().nth(1).unwrap_or("");
+    if let Some((_, query)) = path_and_query.split_once('?') {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let decoded = percent_decode(v);
+                match k {
+                    "code" => code = Some(decoded),
+                    "state" => state = Some(decoded),
+                    "error" => error = Some(decoded),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    SpotifyOAuthCallbackPayload { code, state, error }
+}
+
+fn open_in_system_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let status = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Process -FilePath $env:SOUNDROOM_OAUTH_URL",
+            ])
+            .env("SOUNDROOM_OAUTH_URL", url)
+            .spawn();
+        if status.is_err() {
+            Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", url])
+                .spawn()
+                .map_err(|e| format!("Failed to open browser: {e}"))?;
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+}
+
+#[tauri::command]
+fn start_spotify_oauth_loopback(app: AppHandle, auth_url: String) -> Result<(), String> {
+    if !auth_url.starts_with("https://accounts.spotify.com/authorize?") {
+        return Err("Invalid Spotify authorization URL.".to_string());
+    }
+
+    let listener = TcpListener::bind(SPOTIFY_LOOPBACK_ADDR).map_err(|e| {
+        format!("Could not bind local OAuth callback port 43821 ({e}). Close any pending login and retry.")
+    })?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to configure OAuth callback listener: {e}"))?;
+
+    open_in_system_browser(&auth_url)?;
+
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+
+                    if first_line.contains("/callback") {
+                        let payload = parse_oauth_query(first_line);
+                        let ok = payload.code.is_some() && payload.error.is_none();
+                        let body = if ok {
+                            "<!doctype html><html><body style=\"background:#090A0D;color:#F3F4F6;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>Spotify Connected</h2><p style=\"color:#9CA3AF\">You can close this tab and return to Soundroom.</p></div></body></html>"
+                        } else {
+                            "<!doctype html><html><body style=\"background:#090A0D;color:#F3F4F6;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>Sign-In Cancelled</h2><p style=\"color:#9CA3AF\">You can close this tab and return to Soundroom.</p></div></body></html>"
+                        };
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                        let _ = app.emit("soundroom://spotify-oauth-callback", payload);
+                        break;
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -118,6 +331,8 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            proxy_http_get,
+            start_spotify_oauth_loopback,
             check_for_update,
             download_and_install_update,
             get_app_version,

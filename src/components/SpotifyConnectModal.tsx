@@ -157,6 +157,11 @@ export function SpotifyConnectModal({
                       <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
+                  <p className="text-[11px] text-[#9CA3AF]">
+                    Uses Spotify’s official secure loopback/HTTPS format (
+                    <code className="font-mono text-[#D1D5DB]">127.0.0.1</code> on desktop), so
+                    Spotify accepts it without any “not secure” error.
+                  </p>
                 </div>
 
                 {error && (
