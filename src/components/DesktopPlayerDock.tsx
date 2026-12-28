@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Pause,
   Play,
@@ -51,7 +52,29 @@ export function DesktopPlayerDock({
   onToggleMute,
   onStopBroadcast,
 }: DesktopPlayerDockProps) {
-  const sliderMax = durationSec > 0 ? durationSec : Math.max(displayPos + 10, 180);
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
+  const isDraggingRef = useRef(false);
+  const scrubPosRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    isDraggingRef.current = false;
+    scrubPosRef.current = null;
+    setScrubPos(null);
+  }, [track?.id]);
+
+  const effectivePos = scrubPos !== null ? scrubPos : displayPos;
+  const sliderMax = durationSec > 0 ? durationSec : Math.max(effectivePos + 10, 180);
+
+  const commitScrub = () => {
+    if (!isDraggingRef.current) return;
+    isDraggingRef.current = false;
+    const target = scrubPosRef.current;
+    scrubPosRef.current = null;
+    setScrubPos(null);
+    if (target !== null) {
+      onSeek(target);
+    }
+  };
 
   return (
     <footer className="h-[74px] shrink-0 bg-[#0B0C10] border-t border-white/[0.08] px-4 flex items-center justify-between gap-4 select-none z-20">
@@ -170,7 +193,7 @@ export function DesktopPlayerDock({
 
             <div className="w-full flex items-center gap-2.5">
               <span className="font-mono text-[11px] tabular-nums text-[#6B7280] w-10 text-right shrink-0">
-                {formatDuration(displayPos)}
+                {formatDuration(effectivePos)}
               </span>
               <input
                 type="range"
@@ -178,9 +201,23 @@ export function DesktopPlayerDock({
                 min={0}
                 max={sliderMax}
                 step={1}
-                value={Math.min(displayPos, sliderMax)}
+                value={Math.min(effectivePos, sliderMax)}
                 disabled={!track || !canControl}
-                onChange={(e) => onSeek(Number(e.target.value))}
+                onPointerDown={() => {
+                  isDraggingRef.current = true;
+                }}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (isDraggingRef.current) {
+                    scrubPosRef.current = next;
+                    setScrubPos(next);
+                  } else {
+                    onSeek(next);
+                  }
+                }}
+                onPointerUp={commitScrub}
+                onPointerCancel={commitScrub}
+                onBlur={commitScrub}
                 className="flex-1 h-1 bg-white/15 rounded-full appearance-none cursor-pointer accent-[#F97316] disabled:opacity-40"
               />
               <span className="font-mono text-[11px] tabular-nums text-[#6B7280] w-10 shrink-0">

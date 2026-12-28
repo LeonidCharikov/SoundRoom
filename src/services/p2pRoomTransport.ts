@@ -385,17 +385,32 @@ export function createP2pHostRoom(
     });
   };
 
-  const buildRoomState = (): RoomState => ({
-    code: normalizedCode,
-    settings: { ...settings, hasPasscode: Boolean(roomPasscode) },
-    hostUserId,
-    users: buildUsers(),
-    queue: [...queue],
-    playback: { ...playback },
-    liveStream: liveStream ? { ...liveStream } : null,
-    messages: [...messages],
-    serverTimeMs: Date.now(),
-  });
+  const getEffectivePlayback = (now = Date.now()): PlaybackState => {
+    if (!playback.isPlaying) {
+      return { ...playback, positionSec: Math.max(0, playback.positionSec), updatedAtMs: now };
+    }
+    const elapsed = Math.max(0, (now - playback.updatedAtMs) / 1000);
+    return {
+      ...playback,
+      positionSec: Math.max(0, playback.positionSec + elapsed),
+      updatedAtMs: now,
+    };
+  };
+
+  const buildRoomState = (): RoomState => {
+    const now = Date.now();
+    return {
+      code: normalizedCode,
+      settings: { ...settings, hasPasscode: Boolean(roomPasscode) },
+      hostUserId,
+      users: buildUsers(),
+      queue: [...queue],
+      playback: getEffectivePlayback(now),
+      liveStream: liveStream ? { ...liveStream } : null,
+      messages: [...messages],
+      serverTimeMs: now,
+    };
+  };
 
   const pushSystemMessage = (text: string) => {
     const sysMsg: ChatMessage = {
@@ -873,11 +888,12 @@ export function createP2pHostRoom(
         };
       }
 
+      const now = Date.now();
       broadcast({
         type: 'queue:updated',
         queue: [...queue],
-        playback: { ...playback },
-        serverTimeMs: Date.now(),
+        playback: getEffectivePlayback(now),
+        serverTimeMs: now,
       });
       return;
     }
@@ -891,20 +907,21 @@ export function createP2pHostRoom(
         return;
       }
       queue = queue.filter((t) => t.id !== msg.trackId);
+      const now = Date.now();
       if (playback.currentTrackId === msg.trackId) {
         const nextItem = queue[idx] ?? queue[0] ?? null;
         playback = {
           currentTrackId: nextItem ? nextItem.id : null,
           isPlaying: Boolean(nextItem),
           positionSec: 0,
-          updatedAtMs: Date.now(),
+          updatedAtMs: now,
         };
       }
       broadcast({
         type: 'queue:updated',
         queue: [...queue],
-        playback: { ...playback },
-        serverTimeMs: Date.now(),
+        playback: getEffectivePlayback(now),
+        serverTimeMs: now,
       });
       return;
     }
@@ -915,16 +932,17 @@ export function createP2pHostRoom(
         return;
       }
       if (!queue.some((t) => t.id === msg.trackId)) return;
+      const now = Date.now();
       playback = {
         currentTrackId: msg.trackId,
         isPlaying: true,
         positionSec: 0,
-        updatedAtMs: Date.now(),
+        updatedAtMs: now,
       };
       broadcast({
         type: 'playback:sync',
         playback: { ...playback },
-        serverTimeMs: Date.now(),
+        serverTimeMs: now,
       });
       return;
     }
@@ -935,16 +953,17 @@ export function createP2pHostRoom(
       if (queue.length === 0) return;
       const curIdx = queue.findIndex((t) => t.id === playback.currentTrackId);
       const nextItem = queue[curIdx + 1] ?? queue[0] ?? null;
+      const now = Date.now();
       playback = {
         currentTrackId: nextItem ? nextItem.id : null,
         isPlaying: Boolean(nextItem && curIdx + 1 < queue.length),
         positionSec: 0,
-        updatedAtMs: Date.now(),
+        updatedAtMs: now,
       };
       broadcast({
         type: 'playback:sync',
         playback: { ...playback },
-        serverTimeMs: Date.now(),
+        serverTimeMs: now,
       });
       return;
     }
@@ -954,26 +973,28 @@ export function createP2pHostRoom(
       const curIdx = queue.findIndex((t) => t.id === playback.currentTrackId);
       const prevIdx = curIdx > 0 ? curIdx - 1 : 0;
       const prevItem = queue[prevIdx] ?? null;
+      const now = Date.now();
       playback = {
         currentTrackId: prevItem ? prevItem.id : null,
         isPlaying: Boolean(prevItem),
         positionSec: 0,
-        updatedAtMs: Date.now(),
+        updatedAtMs: now,
       };
       broadcast({
         type: 'playback:sync',
         playback: { ...playback },
-        serverTimeMs: Date.now(),
+        serverTimeMs: now,
       });
       return;
     }
 
     if (msg.type === 'playback:update') {
+      const now = Date.now();
       if (!canControl(sender)) {
         sendToClient(sender, {
           type: 'playback:sync',
-          playback: { ...playback },
-          serverTimeMs: Date.now(),
+          playback: getEffectivePlayback(now),
+          serverTimeMs: now,
         });
         return;
       }
@@ -985,12 +1006,12 @@ export function createP2pHostRoom(
         currentTrackId: nextTrackId,
         isPlaying: Boolean(msg.isPlaying),
         positionSec: Math.max(0, Math.min(86_400, Number.isFinite(msg.positionSec) ? msg.positionSec : 0)),
-        updatedAtMs: Date.now(),
+        updatedAtMs: now,
       };
       broadcast({
         type: 'playback:sync',
         playback: { ...playback },
-        serverTimeMs: Date.now(),
+        serverTimeMs: now,
       });
       return;
     }

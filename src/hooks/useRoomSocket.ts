@@ -186,6 +186,97 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
     };
 
+    let p2pFallbackStarted = false;
+    let admittedOnce = false;
+    let sawExplicitGate = false;
+    let lastP2pError: string | null = null;
+
+    const startP2pTransport = (role: 'host' | 'join') => {
+      if (cancelled) return;
+      cleanupTimers();
+      if (socketRef.current) {
+        try {
+          socketRef.current.close();
+        } catch {
+          // Ignore close errors
+        }
+        socketRef.current = null;
+      }
+
+      setConnectionState('connecting');
+      setSocketError(null);
+      setJoinGate(null);
+      const profile = latestProfileRef.current;
+
+      const callbacks = {
+        onOpen: () => {
+          if (cancelled) return;
+          setConnectionState('connected');
+          setSocketError(null);
+
+          const currentProfile = latestProfileRef.current;
+          p2pRef.current?.send({
+            type: 'room:join',
+            roomCode,
+            roomName: currentProfile.roomName,
+            isPublic: currentProfile.isPublic,
+            userId: currentProfile.userId,
+            userName: currentProfile.userName,
+            avatarUrl: currentProfile.userAvatar,
+            spotifyConnected: currentProfile.spotifyConnected,
+            passcode: passcodeRef.current,
+          });
+          p2pRef.current?.send({
+            type: 'sync:ping',
+            clientTimeMs: Date.now(),
+          });
+
+          pingTimerRef.current = window.setInterval(() => {
+            p2pRef.current?.send({
+              type: 'sync:ping',
+              clientTimeMs: Date.now(),
+            });
+          }, 15_000);
+        },
+        onMessage: handleServerMessage,
+        onClose: (reason?: string) => {
+          cleanupTimers();
+          if (cancelled) return;
+          setConnectionState('disconnected');
+          if (!admittedOnce && !sawExplicitGate && reason !== 'rejected') {
+            setJoinGate({
+              kind: 'rejected',
+              reason: 'not_found',
+              message:
+                lastP2pError ||
+                `Room ${roomCode} was not found. Make sure the host's room is open and check the room code.`,
+            });
+          }
+        },
+        onError: (message: string) => {
+          if (cancelled) return;
+          lastP2pError = message;
+          setSocketError(message);
+        },
+      };
+
+      const handle =
+        role === 'host'
+          ? createP2pHostRoom(
+              roomCode,
+              {
+                name: profile.roomName,
+                isPublic: profile.isPublic,
+                passcode: profile.initialPasscode ?? null,
+                requireApproval: profile.initialRequireApproval ?? false,
+              },
+              callbacks,
+            )
+          : joinP2pHostedRoom(roomCode, callbacks);
+
+      p2pRef.current = handle;
+    };
+
     const handleServerMessage = (msg: ServerWsMessage) => {
       if (cancelled) return;
 
@@ -204,6 +295,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:auth_required') {
+        sawExplicitGate = true;
         setRoomState(null);
         setJoinGate({
           kind: 'passcode',
@@ -214,6 +306,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:waiting_approval') {
+        sawExplicitGate = true;
         setRoomState(null);
         setJoinGate({
           kind: 'waiting',
@@ -223,6 +316,20 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:rejected') {
+        // If joining via web/relay server and the room doesn't exist there, automatically
+        // fall back to Peer-Hosted P2P so Web users can join Desktop-hosted rooms seamlessly.
+        if (
+          msg.reason === 'not_found' &&
+          !p2pRef.current &&
+          !p2pFallbackStarted &&
+          !hostTokenRef.current
+        ) {
+          p2pFallbackStarted = true;
+          blockedRef.current = true;
+          startP2pTransport('join');
+          return;
+        }
+        sawExplicitGate = true;
         blockedRef.current = true;
         setRoomState(null);
         setJoinGate({
@@ -234,6 +341,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:kicked') {
+        sawExplicitGate = true;
         blockedRef.current = true;
         setRoomState(null);
         setJoinGate({
@@ -250,6 +358,8 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:state') {
+        admittedOnce = true;
+        sawExplicitGate = false;
         setJoinGate(null);
         setClockOffsetMs(msg.state.serverTimeMs - Date.now());
         setRoomState(msg.state);
@@ -369,79 +479,19 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
 
     // Zero-setup Peer-Hosted mode for standalone desktop builds
     if (isP2pHostMode()) {
-      setConnectionState('connecting');
-      setSocketError(null);
-      const profile = latestProfileRef.current;
-
-      const callbacks = {
-        onOpen: () => {
-          if (cancelled) return;
-          setConnectionState('connected');
-          setSocketError(null);
-
-          const currentProfile = latestProfileRef.current;
-          p2pRef.current?.send({
-            type: 'room:join',
-            roomCode,
-            roomName: currentProfile.roomName,
-            isPublic: currentProfile.isPublic,
-            userId: currentProfile.userId,
-            userName: currentProfile.userName,
-            avatarUrl: currentProfile.userAvatar,
-            spotifyConnected: currentProfile.spotifyConnected,
-            passcode: passcodeRef.current,
-          });
-          p2pRef.current?.send({
-            type: 'sync:ping',
-            clientTimeMs: Date.now(),
-          });
-
-          pingTimerRef.current = window.setInterval(() => {
-            p2pRef.current?.send({
-              type: 'sync:ping',
-              clientTimeMs: Date.now(),
-            });
-          }, 15_000);
-        },
-        onMessage: handleServerMessage,
-        onClose: () => {
-          cleanupTimers();
-          if (cancelled) return;
-          setConnectionState('disconnected');
-        },
-        onError: (message: string) => {
-          if (cancelled) return;
-          setSocketError(message);
-        },
-      };
-
-      const handle =
-        p2pRole === 'host'
-          ? createP2pHostRoom(
-              roomCode,
-              {
-                name: profile.roomName,
-                isPublic: profile.isPublic,
-                passcode: profile.initialPasscode ?? null,
-                requireApproval: profile.initialRequireApproval ?? false,
-              },
-              callbacks,
-            )
-          : joinP2pHostedRoom(roomCode, callbacks);
-
-      p2pRef.current = handle;
+      startP2pTransport(p2pRole);
 
       return () => {
         cancelled = true;
         cleanupTimers();
-        handle.close();
-        if (p2pRef.current === handle) {
+        if (p2pRef.current) {
+          p2pRef.current.close();
           p2pRef.current = null;
         }
       };
     }
 
-    // Relay Server / Web WebSocket mode
+    // Relay Server / Web WebSocket mode (with automatic P2P fallback when joining desktop-hosted rooms)
     const connect = () => {
       if (cancelled || blockedRef.current) return;
       cleanupTimers();
@@ -506,8 +556,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
 
       ws.onclose = () => {
         cleanupTimers();
-        if (cancelled || blockedRef.current) {
-          setConnectionState('disconnected');
+        if (cancelled || blockedRef.current || p2pFallbackStarted) {
+          if (!p2pFallbackStarted) {
+            setConnectionState('disconnected');
+          }
           return;
         }
         attemptRef.current += 1;
@@ -529,6 +581,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       if (socketRef.current) {
         socketRef.current.close();
         socketRef.current = null;
+      }
+      if (p2pRef.current) {
+        p2pRef.current.close();
+        p2pRef.current = null;
       }
     };
   }, [roomCode, p2pRole, serverBaseUrl]);

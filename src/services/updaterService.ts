@@ -105,7 +105,34 @@ class SoundroomUpdaterService {
     try {
       const version = await invoke<string>('get_app_version');
       if (typeof version === 'string' && version.trim()) {
-        this.emit({ isDesktop: true, currentVersion: version.trim() });
+        const runtimeVersion = version.trim();
+        this.emit({ isDesktop: true, currentVersion: runtimeVersion });
+
+        // If WebView2 ever served a stale cached JS bundle after an in-place desktop upgrade,
+        // the bundled package.json version will differ from the Rust binary version.
+        if (
+          runtimeVersion !== FALLBACK_VERSION &&
+          typeof window !== 'undefined' &&
+          (window.location.protocol === 'tauri:' ||
+            window.location.hostname === 'tauri.localhost')
+        ) {
+          const reloadMarker = `soundroom_reloaded_${runtimeVersion}`;
+          if (!window.sessionStorage.getItem(reloadMarker)) {
+            window.sessionStorage.setItem(reloadMarker, '1');
+            try {
+              if ('caches' in window) {
+                const keys = await caches.keys();
+                await Promise.all(keys.map((k) => caches.delete(k)));
+              }
+            } catch {
+              // Ignore cache purge errors
+            }
+            const nextUrl = new URL(window.location.href);
+            nextUrl.searchParams.set('_v', runtimeVersion);
+            window.location.replace(nextUrl.toString());
+            return;
+          }
+        }
       }
     } catch {
       // Keep fallback version

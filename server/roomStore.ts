@@ -751,15 +751,25 @@ export function attachRoomSocket(socket: WebSocket, clientIp = 'unknown'): void 
           ? msg.userId
           : '';
 
-      const { room, created } = getOrCreateRoom(code, {
-        name: msg.roomName,
-        isPublic: msg.isPublic,
-        passcode: msg.passcode,
-      });
+      const room = rooms.get(code);
+      if (!room) {
+        sendJson(socket, {
+          type: 'room:rejected',
+          roomCode: code,
+          reason: 'not_found',
+          message: `Room ${code} was not found on this server.`,
+        });
+        return;
+      }
+      room.lastActivityMs = Date.now();
 
       const hasValidHostToken = verifyTokenTimingSafe(msg.hostToken, room.hostToken);
       const isFirstUnclaimedHost =
-        created || (!room.hostUserId && room.clients.size === 0 && !room.settings.isLocked && !room.passcodeHash && !room.settings.requireApproval);
+        !room.hostUserId &&
+        room.clients.size === 0 &&
+        !room.settings.isLocked &&
+        !room.passcodeHash &&
+        !room.settings.requireApproval;
       const isVerifiedHost = hasValidHostToken || isFirstUnclaimedHost;
 
       if (!isVerifiedHost) {
@@ -1233,7 +1243,17 @@ export function attachRoomSocket(socket: WebSocket, clientIp = 'unknown'): void 
 
     if (msg.type === 'playback:update') {
       if (!canControlPlayback(room, client)) {
+        const now = Date.now();
         sendJson(socket, { type: 'error', message: 'Host-only playback control is enabled.' });
+        sendJson(socket, {
+          type: 'playback:sync',
+          playback: {
+            ...room.playback,
+            positionSec: getEffectivePositionSec(room.playback, now),
+            updatedAtMs: now,
+          },
+          serverTimeMs: now,
+        });
         return;
       }
       if (msg.trackId && msg.trackId !== room.playback.currentTrackId) {

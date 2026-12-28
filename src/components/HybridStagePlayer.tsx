@@ -28,10 +28,12 @@ declare global {
         },
       ) => YTPlayerInstance;
       PlayerState: {
+        UNSTARTED?: number;
         ENDED: number;
         PLAYING: number;
         PAUSED: number;
         BUFFERING: number;
+        CUED?: number;
       };
     };
     onYouTubeIframeAPIReady?: () => void;
@@ -127,6 +129,13 @@ interface HybridStagePlayerProps {
   onFocusAddTrack: () => void;
 }
 
+interface YtSample {
+  trackId: string | null;
+  time: number;
+  atMs: number;
+  wasPlaying: boolean;
+}
+
 export function HybridStagePlayer({
   track,
   playback,
@@ -156,17 +165,32 @@ export function HybridStagePlayer({
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const ytReadyRef = useRef(false);
   const ytLoadedVideoIdRef = useRef<string | null>(null);
+  const ytLoadedTrackIdRef = useRef<string | null>(null);
+  const ytWantedVideoRef = useRef<{ trackId: string; videoId: string } | null>(null);
+  const ytInstanceIdRef = useRef(0);
+  const ytPauseEnforceTimerRef = useRef<number | null>(null);
+  const lastYtSampleRef = useRef<YtSample | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const spotifyPlayerRef = useRef<SpotifySdkPlayer | null>(null);
   const remoteSyncUntilRef = useRef(0);
   const playbackRef = useRef(playback);
   const trackRef = useRef(track);
+  const canControlRef = useRef(canControl);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
   const onProgressRef = useRef(onProgress);
+  const onPlaybackChangeRef = useRef(onPlaybackChange);
+  const onNextRef = useRef(onNext);
 
   playbackRef.current = playback;
   trackRef.current = track;
+  canControlRef.current = canControl;
+  volumeRef.current = volume;
+  mutedRef.current = muted;
   onProgressRef.current = onProgress;
+  onPlaybackChangeRef.current = onPlaybackChange;
+  onNextRef.current = onNext;
 
   const spotifyPremiumReady =
     spotifyAuth.connected && spotifyAuth.product?.toLowerCase() === 'premium';
@@ -179,6 +203,116 @@ export function HybridStagePlayer({
       return Math.max(0, pb.positionSec + elapsed);
     },
     [clockOffsetMs],
+  );
+
+  const computeTargetPositionRef = useRef(computeTargetPosition);
+  computeTargetPositionRef.current = computeTargetPosition;
+
+  const clearYtPauseEnforceTimer = useCallback(() => {
+    if (ytPauseEnforceTimerRef.current !== null) {
+      window.clearTimeout(ytPauseEnforceTimerRef.current);
+      ytPauseEnforceTimerRef.current = null;
+    }
+  }, []);
+
+  const applyRemoteYouTubeSync = useCallback(
+    (player: YTPlayerInstance, pb: PlaybackState, options?: { forceLoad?: boolean; videoId?: string; trackId?: string }) => {
+      if (!window.YT) return;
+      clearYtPauseEnforceTimer();
+
+      const targetPos = computeTargetPositionRef.current(pb);
+      const wantedVideoId = options?.videoId ?? ytWantedVideoRef.current?.videoId ?? ytLoadedVideoIdRef.current;
+      const wantedTrackId = options?.trackId ?? ytWantedVideoRef.current?.trackId ?? trackRef.current?.id ?? null;
+
+      if (
+        wantedVideoId &&
+        (options?.forceLoad ||
+          ytLoadedVideoIdRef.current !== wantedVideoId ||
+          (wantedTrackId !== null && ytLoadedTrackIdRef.current !== wantedTrackId))
+      ) {
+        ytLoadedVideoIdRef.current = wantedVideoId;
+        ytLoadedTrackIdRef.current = wantedTrackId;
+        remoteSyncUntilRef.current = Date.now() + 1500;
+        lastYtSampleRef.current = {
+          trackId: wantedTrackId,
+          time: targetPos,
+          atMs: Date.now(),
+          wasPlaying: pb.isPlaying,
+        };
+        if (pb.isPlaying) {
+          player.loadVideoById({ videoId: wantedVideoId, startSeconds: targetPos });
+        } else {
+          player.cueVideoById({ videoId: wantedVideoId, startSeconds: targetPos });
+        }
+        return;
+      }
+
+      const current = player.getCurrentTime();
+      const state = player.getPlayerState();
+      const seekTolerance = pb.isPlaying ? 0.85 : 0.35;
+      const needsSeek = Number.isFinite(current) ? Math.abs(current - targetPos) > seekTolerance : true;
+      const needsPlay =
+        pb.isPlaying &&
+        state !== window.YT.PlayerState.PLAYING &&
+        state !== window.YT.PlayerState.BUFFERING;
+      const needsPause =
+        !pb.isPlaying &&
+        state !== window.YT.PlayerState.PAUSED &&
+        state !== window.YT.PlayerState.ENDED &&
+        state !== (window.YT.PlayerState.CUED ?? 5);
+
+      if (!needsSeek && !needsPlay && !needsPause) {
+        lastYtSampleRef.current = {
+          trackId: wantedTrackId,
+          time: Number.isFinite(current) ? current : targetPos,
+          atMs: Date.now(),
+          wasPlaying: pb.isPlaying,
+        };
+        return;
+      }
+
+      remoteSyncUntilRef.current = Date.now() + 1200;
+      lastYtSampleRef.current = {
+        trackId: wantedTrackId,
+        time: targetPos,
+        atMs: Date.now(),
+        wasPlaying: pb.isPlaying,
+      };
+
+      if (needsSeek) {
+        player.seekTo(targetPos, true);
+      }
+
+      if (pb.isPlaying) {
+        if (needsPlay) {
+          player.playVideo();
+          window.setTimeout(() => {
+            if (
+              ytPlayerRef.current &&
+              playbackRef.current.isPlaying &&
+              ytPlayerRef.current.getPlayerState() !== window.YT?.PlayerState.PLAYING &&
+              ytPlayerRef.current.getPlayerState() !== window.YT?.PlayerState.BUFFERING
+            ) {
+              setAutoplayBlocked(true);
+            }
+          }, 900);
+        }
+      } else {
+        // Seeking a paused/cued YouTube video can cause YouTube to auto-resume,
+        // so pause immediately and verify again shortly after.
+        player.pauseVideo();
+        ytPauseEnforceTimerRef.current = window.setTimeout(() => {
+          ytPauseEnforceTimerRef.current = null;
+          if (!ytPlayerRef.current || playbackRef.current.isPlaying || !window.YT) return;
+          const st = ytPlayerRef.current.getPlayerState();
+          if (st === window.YT.PlayerState.PLAYING || st === window.YT.PlayerState.BUFFERING) {
+            remoteSyncUntilRef.current = Math.max(remoteSyncUntilRef.current, Date.now() + 800);
+            ytPlayerRef.current.pauseVideo();
+          }
+        }, 300);
+      }
+    },
+    [clearYtPauseEnforceTimer],
   );
 
   useEffect(() => {
@@ -200,17 +334,70 @@ export function HybridStagePlayer({
     spotifyPremiumReady,
   ]);
 
-  // Publish live progress to the pinned DesktopPlayerDock
+  // Publish live progress to the pinned DesktopPlayerDock + detect in-player YouTube seeks
   useEffect(() => {
     const tick = () => {
-      const target = computeTargetPosition(playbackRef.current);
+      const target = computeTargetPositionRef.current(playbackRef.current);
       const curTrack = trackRef.current;
 
       if (curTrack?.platform === 'youtube' || curTrack?.platform === 'youtube_music') {
-        if (ytReadyRef.current && ytPlayerRef.current) {
-          const ytDur = ytPlayerRef.current.getDuration();
-          const ytCur = ytPlayerRef.current.getCurrentTime();
+        if (ytReadyRef.current && ytPlayerRef.current && window.YT) {
+          const player = ytPlayerRef.current;
+          const ytDur = player.getDuration();
+          const ytCur = player.getCurrentTime();
+          const ytState = player.getPlayerState();
+          const now = Date.now();
+
           if (Number.isFinite(ytCur) && ytCur >= 0) {
+            const isYtPlaying = ytState === window.YT.PlayerState.PLAYING;
+            const isYtPausedOrCued =
+              ytState === window.YT.PlayerState.PAUSED ||
+              ytState === (window.YT.PlayerState.CUED ?? 5);
+            const prev = lastYtSampleRef.current;
+
+            if (now >= remoteSyncUntilRef.current && prev && prev.trackId === curTrack.id) {
+              const dtSec = Math.max(0, (now - prev.atMs) / 1000);
+              const expected = prev.wasPlaying ? prev.time + dtSec : prev.time;
+              const jumpThreshold = prev.wasPlaying ? 1.5 : 0.8;
+
+              if (
+                ytState !== window.YT.PlayerState.ENDED &&
+                ytState !== (window.YT.PlayerState.UNSTARTED ?? -1) &&
+                Math.abs(ytCur - expected) > jumpThreshold
+              ) {
+                const nextIsPlaying = isYtPlaying
+                  ? true
+                  : isYtPausedOrCued
+                    ? false
+                    : playbackRef.current.isPlaying;
+                lastYtSampleRef.current = {
+                  trackId: curTrack.id,
+                  time: ytCur,
+                  atMs: now,
+                  wasPlaying: isYtPlaying,
+                };
+                if (canControlRef.current) {
+                  onPlaybackChangeRef.current(nextIsPlaying, ytCur, curTrack.id);
+                } else {
+                  applyRemoteYouTubeSync(player, playbackRef.current);
+                }
+              } else {
+                lastYtSampleRef.current = {
+                  trackId: curTrack.id,
+                  time: ytCur,
+                  atMs: now,
+                  wasPlaying: isYtPlaying,
+                };
+              }
+            } else {
+              lastYtSampleRef.current = {
+                trackId: curTrack.id,
+                time: ytCur,
+                atMs: now,
+                wasPlaying: isYtPlaying,
+              };
+            }
+
             setDisplayPos(ytCur);
             onProgressRef.current(ytCur, ytDur > 0 ? ytDur : curTrack.durationSec ?? 0);
             return;
@@ -233,72 +420,84 @@ export function HybridStagePlayer({
     tick();
     const interval = window.setInterval(tick, 350);
     return () => window.clearInterval(interval);
-  }, [computeTargetPosition, track?.id]);
+  }, [applyRemoteYouTubeSync, track?.id]);
 
-  // --- 1. YouTube & YouTube Music IFrame Player Sync ---
+  // Destroy YouTube player cleanly on component unmount
+  useEffect(() => {
+    return () => {
+      clearYtPauseEnforceTimer();
+      ytInstanceIdRef.current += 1;
+      if (ytPlayerRef.current) {
+        ytPlayerRef.current.destroy();
+        ytPlayerRef.current = null;
+      }
+      ytReadyRef.current = false;
+      ytLoadedVideoIdRef.current = null;
+      ytLoadedTrackIdRef.current = null;
+      ytWantedVideoRef.current = null;
+      lastYtSampleRef.current = null;
+    };
+  }, [clearYtPauseEnforceTimer]);
+
+  // --- 1. YouTube & YouTube Music IFrame Player Lifecycle ---
   const isYouTube = track?.platform === 'youtube' || track?.platform === 'youtube_music';
 
   useEffect(() => {
     if (!isYouTube || !track) {
+      clearYtPauseEnforceTimer();
+      ytInstanceIdRef.current += 1;
+      ytWantedVideoRef.current = null;
+      lastYtSampleRef.current = null;
       if (ytPlayerRef.current) {
         ytPlayerRef.current.destroy();
         ytPlayerRef.current = null;
         ytReadyRef.current = false;
         ytLoadedVideoIdRef.current = null;
+        ytLoadedTrackIdRef.current = null;
       }
       return;
     }
 
-    let cancelled = false;
     const videoId = /^[a-zA-Z0-9_-]{6,20}$/.test(track.externalId) ? track.externalId : '';
     if (!videoId) return;
 
-    const syncYouTubeToState = (player: YTPlayerInstance, forceLoad = false) => {
-      const pb = playbackRef.current;
-      const targetPos = computeTargetPosition(pb);
-      remoteSyncUntilRef.current = Date.now() + 1200;
+    ytWantedVideoRef.current = { trackId: track.id, videoId };
 
-      if (forceLoad || ytLoadedVideoIdRef.current !== videoId) {
-        ytLoadedVideoIdRef.current = videoId;
-        if (pb.isPlaying) {
-          player.loadVideoById({ videoId, startSeconds: Math.floor(targetPos) });
-        } else {
-          player.cueVideoById({ videoId, startSeconds: Math.floor(targetPos) });
-        }
-        return;
+    // Reuse the existing player instance without invalidating its event listeners
+    if (ytPlayerRef.current) {
+      if (ytReadyRef.current) {
+        applyRemoteYouTubeSync(ytPlayerRef.current, playbackRef.current, {
+          forceLoad:
+            ytLoadedVideoIdRef.current !== videoId || ytLoadedTrackIdRef.current !== track.id,
+          videoId,
+          trackId: track.id,
+        });
       }
+      return;
+    }
 
-      const current = player.getCurrentTime();
-      if (Math.abs(current - targetPos) > 1.8) {
-        player.seekTo(targetPos, true);
-      }
-
-      const ytState = player.getPlayerState();
-      if (pb.isPlaying && ytState !== window.YT?.PlayerState.PLAYING) {
-        player.playVideo();
-      } else if (!pb.isPlaying && ytState === window.YT?.PlayerState.PLAYING) {
-        player.pauseVideo();
-      }
-    };
+    let loadAborted = false;
+    const instanceId = ++ytInstanceIdRef.current;
 
     loadYouTubeApi().then(() => {
-      if (cancelled || !ytContainerRef.current || !window.YT) return;
-
-      if (ytPlayerRef.current && ytReadyRef.current) {
-        syncYouTubeToState(ytPlayerRef.current, ytLoadedVideoIdRef.current !== videoId);
+      if (loadAborted || ytInstanceIdRef.current !== instanceId || !ytContainerRef.current || !window.YT) {
         return;
       }
+      if (ytPlayerRef.current) return;
 
+      const wanted = ytWantedVideoRef.current ?? { trackId: track.id, videoId };
       ytContainerRef.current.replaceChildren();
       const mountEl = document.createElement('div');
       mountEl.className = 'w-full h-full';
       ytContainerRef.current.appendChild(mountEl);
 
-      const initialPos = Math.floor(computeTargetPosition(playbackRef.current));
-      ytLoadedVideoIdRef.current = videoId;
+      const initialPos = Math.floor(computeTargetPositionRef.current(playbackRef.current));
+      ytLoadedVideoIdRef.current = wanted.videoId;
+      ytLoadedTrackIdRef.current = wanted.trackId;
+      remoteSyncUntilRef.current = Date.now() + 1500;
 
       const player = new window.YT.Player(mountEl, {
-        videoId,
+        videoId: wanted.videoId,
         width: '100%',
         height: '100%',
         playerVars: {
@@ -312,19 +511,30 @@ export function HybridStagePlayer({
         },
         events: {
           onReady: (event) => {
-            if (cancelled) return;
+            if (ytInstanceIdRef.current !== instanceId) return;
             ytReadyRef.current = true;
-            event.target.setVolume(muted ? 0 : volume);
-            if (muted) event.target.mute();
+            event.target.setVolume(mutedRef.current ? 0 : volumeRef.current);
+            if (mutedRef.current) event.target.mute();
             else event.target.unMute();
-            syncYouTubeToState(event.target, false);
+
+            const latestWanted = ytWantedVideoRef.current;
+            applyRemoteYouTubeSync(event.target, playbackRef.current, {
+              forceLoad: Boolean(
+                latestWanted &&
+                  (latestWanted.videoId !== ytLoadedVideoIdRef.current ||
+                    latestWanted.trackId !== ytLoadedTrackIdRef.current),
+              ),
+              videoId: latestWanted?.videoId,
+              trackId: latestWanted?.trackId,
+            });
           },
           onStateChange: (event) => {
-            if (cancelled || !window.YT) return;
+            if (ytInstanceIdRef.current !== instanceId || !window.YT) return;
             const state = event.data;
+            const curTrack = trackRef.current;
 
             if (state === window.YT.PlayerState.ENDED) {
-              if (trackRef.current) onNext(trackRef.current.id);
+              if (curTrack) onNextRef.current(curTrack.id);
               return;
             }
 
@@ -332,18 +542,45 @@ export function HybridStagePlayer({
               setAutoplayBlocked(false);
             }
 
-            if (Date.now() < remoteSyncUntilRef.current) return;
+            const cur = event.target.getCurrentTime();
+            const safeCur = Number.isFinite(cur) && cur >= 0 ? cur : 0;
 
-            if (!canControl) {
-              syncYouTubeToState(event.target, false);
+            if (Date.now() < remoteSyncUntilRef.current) {
+              if (
+                state === window.YT.PlayerState.PLAYING ||
+                state === window.YT.PlayerState.PAUSED
+              ) {
+                lastYtSampleRef.current = {
+                  trackId: curTrack?.id ?? null,
+                  time: safeCur,
+                  atMs: Date.now(),
+                  wasPlaying: state === window.YT.PlayerState.PLAYING,
+                };
+              }
               return;
             }
 
-            const cur = event.target.getCurrentTime();
+            if (!canControlRef.current) {
+              applyRemoteYouTubeSync(event.target, playbackRef.current);
+              return;
+            }
+
             if (state === window.YT.PlayerState.PLAYING) {
-              onPlaybackChange(true, cur, trackRef.current?.id);
+              lastYtSampleRef.current = {
+                trackId: curTrack?.id ?? null,
+                time: safeCur,
+                atMs: Date.now(),
+                wasPlaying: true,
+              };
+              onPlaybackChangeRef.current(true, safeCur, curTrack?.id);
             } else if (state === window.YT.PlayerState.PAUSED) {
-              onPlaybackChange(false, cur, trackRef.current?.id);
+              lastYtSampleRef.current = {
+                trackId: curTrack?.id ?? null,
+                time: safeCur,
+                atMs: Date.now(),
+                wasPlaying: false,
+              };
+              onPlaybackChangeRef.current(false, safeCur, curTrack?.id);
             }
           },
         },
@@ -353,38 +590,15 @@ export function HybridStagePlayer({
     });
 
     return () => {
-      cancelled = true;
+      loadAborted = true;
     };
-  }, [isYouTube, track?.id, track?.externalId, canControl, computeTargetPosition, onNext, onPlaybackChange, muted, volume]);
+  }, [isYouTube, track?.id, track?.externalId, applyRemoteYouTubeSync, clearYtPauseEnforceTimer]);
 
+  // Apply remote playback updates (play/pause/seek) to the active YouTube player
   useEffect(() => {
     if (!isYouTube || !ytReadyRef.current || !ytPlayerRef.current || !window.YT) return;
-    const player = ytPlayerRef.current;
-    const targetPos = computeTargetPosition(playback);
-    const current = player.getCurrentTime();
-    const state = player.getPlayerState();
-
-    remoteSyncUntilRef.current = Date.now() + 1000;
-    if (Math.abs(current - targetPos) > 1.8) {
-      player.seekTo(targetPos, true);
-    }
-
-    if (playback.isPlaying && state !== window.YT.PlayerState.PLAYING) {
-      player.playVideo();
-      window.setTimeout(() => {
-        if (
-          ytPlayerRef.current &&
-          playbackRef.current.isPlaying &&
-          ytPlayerRef.current.getPlayerState() !== window.YT?.PlayerState.PLAYING &&
-          ytPlayerRef.current.getPlayerState() !== window.YT?.PlayerState.BUFFERING
-        ) {
-          setAutoplayBlocked(true);
-        }
-      }, 900);
-    } else if (!playback.isPlaying && state === window.YT.PlayerState.PLAYING) {
-      player.pauseVideo();
-    }
-  }, [isYouTube, playback, computeTargetPosition]);
+    applyRemoteYouTubeSync(ytPlayerRef.current, playback);
+  }, [isYouTube, playback, applyRemoteYouTubeSync]);
 
   // --- 2. HTML5 Audio & Apple Music Synced Preview ---
   const safeAudioUrl = isSafeAudioUrl(track?.audioUrl);
@@ -399,15 +613,16 @@ export function HybridStagePlayer({
     const audio = audioRef.current;
     if (!usesHtmlAudio || !audio || !safeAudioUrl) return;
 
-    const targetPos = computeTargetPosition(playback);
+    const targetPos = computeTargetPositionRef.current(playback);
+    const seekTolerance = playback.isPlaying ? 0.85 : 0.4;
     remoteSyncUntilRef.current = Date.now() + 800;
 
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       const clamped = Math.min(targetPos, Math.max(0, audio.duration - 0.5));
-      if (Math.abs(audio.currentTime - clamped) > 1.2) {
+      if (Math.abs(audio.currentTime - clamped) > seekTolerance) {
         audio.currentTime = clamped;
       }
-    } else if (targetPos > 1.2 && Math.abs(audio.currentTime - targetPos) > 1.2) {
+    } else if (targetPos > seekTolerance && Math.abs(audio.currentTime - targetPos) > seekTolerance) {
       try {
         audio.currentTime = targetPos;
       } catch {
@@ -425,7 +640,7 @@ export function HybridStagePlayer({
     } else {
       audio.pause();
     }
-  }, [usesHtmlAudio, track?.id, track?.audioUrl, playback, computeTargetPosition]);
+  }, [usesHtmlAudio, track?.id, track?.audioUrl, playback]);
 
   // --- 3. Spotify Web Playback SDK ---
   const usesSpotifySdk =
@@ -492,7 +707,7 @@ export function HybridStagePlayer({
       const token = await getSpotifyToken();
       if (!token || cancelled) return;
 
-      const positionMs = Math.max(0, Math.floor(computeTargetPosition(playback) * 1000));
+      const positionMs = Math.max(0, Math.floor(computeTargetPositionRef.current(playback) * 1000));
       try {
         if (playback.isPlaying) {
           const resp = await fetch(
@@ -526,7 +741,7 @@ export function HybridStagePlayer({
     return () => {
       cancelled = true;
     };
-  }, [usesSpotifySdk, spotifyDeviceId, track?.id, track?.spotifyUri, playback, getSpotifyToken, computeTargetPosition]);
+  }, [usesSpotifySdk, spotifyDeviceId, track?.id, track?.spotifyUri, playback, getSpotifyToken]);
 
   // Apply master dock volume & mute
   useEffect(() => {
@@ -546,26 +761,34 @@ export function HybridStagePlayer({
 
   const handleForceResync = useCallback(() => {
     if (!trackRef.current) return;
-    const targetPos = computeTargetPosition(playbackRef.current);
+    const pb = playbackRef.current;
+    const targetPos = computeTargetPositionRef.current(pb);
     setAutoplayBlocked(false);
 
     if (isYouTube && ytReadyRef.current && ytPlayerRef.current) {
-      remoteSyncUntilRef.current = Date.now() + 1000;
+      clearYtPauseEnforceTimer();
+      remoteSyncUntilRef.current = Date.now() + 1200;
+      lastYtSampleRef.current = {
+        trackId: trackRef.current.id,
+        time: targetPos,
+        atMs: Date.now(),
+        wasPlaying: pb.isPlaying,
+      };
       ytPlayerRef.current.seekTo(targetPos, true);
-      if (playbackRef.current.isPlaying) ytPlayerRef.current.playVideo();
+      if (pb.isPlaying) ytPlayerRef.current.playVideo();
       else ytPlayerRef.current.pauseVideo();
       return;
     }
 
     if (usesHtmlAudio && audioRef.current) {
       audioRef.current.currentTime = targetPos;
-      if (playbackRef.current.isPlaying) {
+      if (pb.isPlaying) {
         audioRef.current.play().catch(() => setAutoplayBlocked(true));
       } else {
         audioRef.current.pause();
       }
     }
-  }, [computeTargetPosition, isYouTube, usesHtmlAudio]);
+  }, [clearYtPauseEnforceTimer, isYouTube, usesHtmlAudio]);
 
   // Respond to Resync trigger from bottom DesktopPlayerDock
   useEffect(() => {
