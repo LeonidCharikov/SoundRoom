@@ -2,19 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
+  KeyRound,
   Link2,
+  Loader2,
+  Lock,
   Menu,
   Mic,
   Minus,
   MonitorUp,
   Radio,
+  ShieldAlert,
+  ShieldCheck,
   Square,
+  UserCheck,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
 import { AddMediaBar } from './components/AddMediaBar';
-import { CreateRoomModal } from './components/CreateRoomModal';
+import { CreateRoomModal, type CreatedRoomMeta } from './components/CreateRoomModal';
 import { DesktopHomeView } from './components/DesktopHomeView';
 import { OfflineIndicator } from './components/DesktopInstallButton';
 import { DesktopPlayerDock } from './components/DesktopPlayerDock';
@@ -76,8 +82,9 @@ export default function App() {
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(() => readRoomCodeFromUrl());
   const [lastRoom, setLastRoom] = useState<LastRoomRecord | null>(() => getLastRoom());
   const [pendingRoomMeta, setPendingRoomMeta] = useState<
-    { name?: string; isPublic?: boolean; p2pRole?: 'host' | 'join' } | undefined
+    Partial<CreatedRoomMeta> | undefined
   >(undefined);
+  const [passcodeInput, setPasscodeInput] = useState('');
 
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
@@ -160,8 +167,11 @@ export default function App() {
     clockOffsetMs,
     reactions,
     socketError,
+    pendingRequests,
+    joinGate,
     sendRawSignal,
     subscribeWebRtcSignal,
+    submitPasscode,
     addTrack,
     removeTrack,
     selectTrack,
@@ -169,6 +179,9 @@ export default function App() {
     prevTrack,
     updatePlayback,
     updateSettings,
+    kickUser,
+    approveJoin,
+    denyJoin,
     sendChat,
     sendReaction,
   } = useRoomSocket({
@@ -176,6 +189,9 @@ export default function App() {
     roomName: pendingRoomMeta?.name,
     isPublic: pendingRoomMeta?.isPublic,
     p2pRole: pendingRoomMeta?.p2pRole ?? 'join',
+    initialPasscode: pendingRoomMeta?.passcode ?? null,
+    initialRequireApproval: pendingRoomMeta?.requireApproval ?? false,
+    initialHostToken: pendingRoomMeta?.hostToken,
     userId,
     userName,
     userAvatar,
@@ -186,10 +202,17 @@ export default function App() {
   const webrtc = useWebRTCStream({
     userId,
     liveStream: roomState?.liveStream ?? null,
-    connected: connectionState === 'connected',
+    connected: connectionState === 'connected' && Boolean(roomState) && !joinGate,
     sendSignal: sendRawSignal,
     subscribeSignal: subscribeWebRtcSignal,
   });
+
+  // Immediately stop local broadcast if user is kicked or gated out
+  useEffect(() => {
+    if (joinGate) {
+      webrtc.stopBroadcast();
+    }
+  }, [joinGate, webrtc.stopBroadcast]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -247,17 +270,19 @@ export default function App() {
   }, []);
 
   const handleEnterRoom = useCallback(
-    (code: string, meta?: { name?: string; isPublic?: boolean; p2pRole?: 'host' | 'join' }) => {
+    (code: string, meta?: Partial<CreatedRoomMeta>) => {
       const normalized = code.trim().toUpperCase();
       if (activeRoomCode && activeRoomCode !== normalized) {
         webrtc.stopBroadcast();
       }
+      setPasscodeInput('');
 
       // If user re-enters their own last hosted room code manually, restore host role automatically
       const matchingLastHost =
         !meta?.p2pRole && lastRoom && lastRoom.code === normalized && lastRoom.p2pRole === 'host';
       const resolvedMeta = matchingLastHost
         ? {
+            ...meta,
             name: meta?.name ?? lastRoom.name,
             isPublic: meta?.isPublic ?? lastRoom.isPublic,
             p2pRole: 'host' as const,
@@ -280,6 +305,14 @@ export default function App() {
       setMobileNavOpen(false);
     },
     [activeRoomCode, lastRoom, webrtc],
+  );
+
+  const handleKickUser = useCallback(
+    (targetUserId: string, ban = false) => {
+      kickUser(targetUserId, ban);
+      webrtc.disconnectPeer(targetUserId);
+    },
+    [kickUser, webrtc],
   );
 
   const handleRejoinLastRoom = useCallback(() => {
@@ -480,7 +513,7 @@ export default function App() {
         {/* Zone 3: Contextual Action + 3 Native Desktop Window Controls */}
         <div className="flex items-center h-full shrink-0">
           <div className="pr-3 flex items-center">
-            {activeRoomCode ? (
+            {activeRoomCode && !joinGate ? (
               <button
                 type="button"
                 onClick={handleCopyInvite}
@@ -656,6 +689,81 @@ export default function App() {
               onOpenGuide={handleOpenGuide}
             />
           )
+        ) : joinGate ? (
+          <div className="flex-1 min-w-0 h-full flex items-center justify-center p-6 bg-[#0F1116]">
+            <div className="w-full max-w-md bg-[#14171F] border border-white/[0.1] rounded-xl p-6 space-y-4 text-center">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-[#0B0C10] border border-white/[0.08] flex items-center justify-center">
+                {joinGate.kind === 'passcode' ? (
+                  <KeyRound className="w-5 h-5 text-[#F97316]" />
+                ) : joinGate.kind === 'waiting' ? (
+                  <Loader2 className="w-5 h-5 text-[#34D399] animate-spin" />
+                ) : (
+                  <ShieldAlert className="w-5 h-5 text-[#F87171]" />
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-white">
+                  {joinGate.kind === 'passcode'
+                    ? `Passcode Required · ${activeRoomCode}`
+                    : joinGate.kind === 'waiting'
+                      ? `Waiting for Host Approval · ${activeRoomCode}`
+                      : `Access Restricted · ${activeRoomCode}`}
+                </h2>
+                <p className="text-xs text-[#9CA3AF] leading-relaxed">{joinGate.message}</p>
+              </div>
+
+              {joinGate.kind === 'passcode' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!passcodeInput.trim()) return;
+                    submitPasscode(passcodeInput);
+                  }}
+                  className="space-y-3 text-left"
+                >
+                  <input
+                    type="password"
+                    autoFocus
+                    maxLength={64}
+                    disabled={joinGate.reason === 'rate_limited'}
+                    value={passcodeInput}
+                    onChange={(e) => setPasscodeInput(e.target.value)}
+                    placeholder="Enter room passcode..."
+                    className="w-full px-3.5 py-2.5 text-sm text-white placeholder-[#6B7280] bg-[#0B0C10] border border-white/[0.1] rounded-lg focus:outline-none focus:border-[#F97316] disabled:opacity-50"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSelectHome}
+                      className="px-3.5 py-2 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#1D202A] rounded-lg transition-colors"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!passcodeInput.trim() || joinGate.reason === 'rate_limited'}
+                      className="px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      Unlock Room
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {joinGate.kind !== 'passcode' && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSelectHome}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1D202A] hover:bg-[#272B38] border border-white/[0.08] rounded-lg transition-colors"
+                  >
+                    {joinGate.kind === 'waiting' ? 'Cancel & Return Home' : 'Return to Home'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         ) : (
           <div className="flex-1 min-w-0 h-full flex flex-col lg:flex-row overflow-hidden bg-[#0F1116]">
             {/* Center Stage & Media Deck (Independently Scrollable) */}
@@ -669,6 +777,33 @@ export default function App() {
                   <span className="font-mono text-xs tabular-nums text-[#6B7280] shrink-0">
                     {activeRoomCode}
                   </span>
+                  {roomState?.settings.isLocked && (
+                    <span
+                      title="Room is locked to new listeners"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F87171] shrink-0"
+                    >
+                      <Lock className="w-3 h-3" />
+                      <span>Locked</span>
+                    </span>
+                  )}
+                  {roomState?.settings.hasPasscode && (
+                    <span
+                      title="Passcode protected"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#34D399] shrink-0"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Passcode</span>
+                    </span>
+                  )}
+                  {roomState?.settings.requireApproval && (
+                    <span
+                      title="Host approves every new listener"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#FB923C] shrink-0"
+                    >
+                      <UserCheck className="w-3 h-3" />
+                      <span>Approval</span>
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -813,11 +948,15 @@ export default function App() {
               currentTrackId={roomState?.playback.currentTrackId ?? null}
               messages={roomState?.messages ?? []}
               users={roomState?.users ?? []}
+              pendingRequests={pendingRequests}
               settings={
                 roomState?.settings ?? {
                   name: `Room ${activeRoomCode}`,
-                  isPublic: true,
+                  isPublic: false,
                   hostOnlyControls: false,
+                  isLocked: false,
+                  hasPasscode: false,
+                  requireApproval: false,
                 }
               }
               currentUserId={userId}
@@ -828,13 +967,16 @@ export default function App() {
               onSendChat={sendChat}
               onSendReaction={sendReaction}
               onUpdateSettings={updateSettings}
+              onKickUser={handleKickUser}
+              onApproveJoin={approveJoin}
+              onDenyJoin={denyJoin}
             />
           </div>
         )}
       </div>
 
       {/* Persistent Full-Width Desktop Transport Dock */}
-      {activeRoomCode && (
+      {activeRoomCode && !joinGate && (
         <DesktopPlayerDock
           track={currentTrack}
           liveStream={roomState?.liveStream ?? null}

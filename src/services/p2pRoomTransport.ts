@@ -1,11 +1,17 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { sanitizeAvatarDataUrl } from '../lib/platformMeta';
+import {
+  ALLOWED_REACTIONS,
+  constantTimeEqual,
+  sanitizePasscode,
+  sanitizeTrackDraft,
+} from '../lib/security';
 import type {
   ChatMessage,
   ClientWsMessage,
   LiveStreamInfo,
+  PendingJoinRequest,
   PlaybackState,
-  ResolvedMediaDraft,
   RoomReaction,
   RoomSettings,
   RoomState,
@@ -16,13 +22,142 @@ import type {
 
 const PEER_PREFIX = 'soundroom-room-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_LENGTH = 8;
 const ACCENT_PALETTE = ['#F97316', '#38BDF8', '#34D399', '#A78BFA', '#F472B6', '#FBBF24'];
+const MAX_JSON_PACKET_BYTES = 12_000; // Safely under PeerJS JSON channel 16,300-byte MTU
+const INITIAL_CHUNK_CHARS = 10_000;
+const MAX_REASSEMBLED_BYTES = 256_000;
+const MAX_QUEUE_SIZE = 100;
+const MAX_ROOM_USERS = 50;
+const MAX_PENDING_APPROVALS = 20;
+const MAX_PASSCODE_ATTEMPTS = 5;
+const PASSCODE_LOCKOUT_MS = 60_000;
+const SAFE_USER_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+const utf8Encoder = new TextEncoder();
+
+interface ChunkEnvelope {
+  __srChunk: true;
+  id: string;
+  i: number;
+  n: number;
+  d: string;
+}
+
+function isChunkEnvelope(raw: unknown): raw is ChunkEnvelope {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Partial<ChunkEnvelope>;
+  return (
+    obj.__srChunk === true &&
+    typeof obj.id === 'string' &&
+    obj.id.length <= 32 &&
+    typeof obj.i === 'number' &&
+    typeof obj.n === 'number' &&
+    typeof obj.d === 'string' &&
+    obj.d.length <= MAX_JSON_PACKET_BYTES &&
+    obj.n > 0 &&
+    obj.n <= 24 &&
+    obj.i >= 0 &&
+    obj.i < obj.n
+  );
+}
+
+function sendChunkedJson(conn: DataConnection, payload: unknown): void {
+  const encoded = JSON.stringify(payload);
+  if (utf8Encoder.encode(encoded).byteLength <= MAX_JSON_PACKET_BYTES) {
+    conn.send(payload);
+    return;
+  }
+
+  const chunks: string[] = [];
+  let cursor = 0;
+  while (cursor < encoded.length) {
+    let end = Math.min(encoded.length, cursor + INITIAL_CHUNK_CHARS);
+    while (
+      end > cursor + 1 &&
+      utf8Encoder.encode(encoded.slice(cursor, end)).byteLength > MAX_JSON_PACKET_BYTES
+    ) {
+      end = cursor + Math.floor((end - cursor) * 0.75);
+    }
+    chunks.push(encoded.slice(cursor, end));
+    cursor = end;
+  }
+
+  const chunkId = randomId('chk');
+  for (let i = 0; i < chunks.length; i += 1) {
+    const frame: ChunkEnvelope = {
+      __srChunk: true,
+      id: chunkId,
+      i,
+      n: chunks.length,
+      d: chunks[i],
+    };
+    conn.send(frame);
+  }
+}
+
+function createPacketReceiver<T>(onPacket: (packet: T) => void): (raw: unknown) => void {
+  const pending = new Map<
+    string,
+    { parts: (string | undefined)[]; received: number; totalChars: number; createdAt: number }
+  >();
+
+  return (raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return;
+    if (!isChunkEnvelope(raw)) {
+      onPacket(raw as T);
+      return;
+    }
+
+    const now = Date.now();
+    for (const [key, entry] of pending.entries()) {
+      if (now - entry.createdAt > 20_000) {
+        pending.delete(key);
+      }
+    }
+    if (pending.size >= 16 && !pending.has(raw.id)) {
+      return;
+    }
+
+    let entry = pending.get(raw.id);
+    if (!entry) {
+      entry = {
+        parts: new Array<string | undefined>(raw.n),
+        received: 0,
+        totalChars: 0,
+        createdAt: now,
+      };
+      pending.set(raw.id, entry);
+    }
+
+    if (entry.parts[raw.i] === undefined) {
+      entry.totalChars += raw.d.length;
+      if (entry.totalChars > MAX_REASSEMBLED_BYTES) {
+        pending.delete(raw.id);
+        return;
+      }
+      entry.parts[raw.i] = raw.d;
+      entry.received += 1;
+    }
+
+    if (entry.received === raw.n) {
+      pending.delete(raw.id);
+      try {
+        const parsed = JSON.parse(entry.parts.join('')) as T;
+        if (parsed && typeof parsed === 'object') {
+          onPacket(parsed);
+        }
+      } catch {
+        // Ignore malformed reassembled payload
+      }
+    }
+  };
+}
 
 export function generateP2pRoomCode(): string {
-  const bytes = new Uint8Array(6);
+  const bytes = new Uint8Array(ROOM_CODE_LENGTH);
   window.crypto.getRandomValues(bytes);
   let out = '';
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < ROOM_CODE_LENGTH; i += 1) {
     out += CODE_CHARS[bytes[i] % CODE_CHARS.length];
   }
   return out;
@@ -57,6 +192,7 @@ export interface P2pTransportHandle {
 }
 
 interface PeerClientRecord {
+  peerKey: string;
   userId: string;
   userName: string;
   avatarUrl: string | null;
@@ -66,13 +202,45 @@ interface PeerClientRecord {
   conn: DataConnection | null; // null = local host client
 }
 
+interface PendingApprovalRecord {
+  requestId: string;
+  peerKey: string;
+  userId: string;
+  userName: string;
+  avatarUrl: string | null;
+  spotifyConnected: boolean;
+  conn: DataConnection;
+  requestedAtMs: number;
+}
+
+interface PeerRateState {
+  windowStart: number;
+  count: number;
+  iceWindowStart: number;
+  iceCount: number;
+}
+
+interface FailedAuthState {
+  failures: number;
+  lockedUntilMs: number;
+}
+
+export interface P2pInitialRoomSettings {
+  name?: string;
+  isPublic?: boolean;
+  passcode?: string | null;
+  requireApproval?: boolean;
+  isLocked?: boolean;
+}
+
 /**
  * Host-authoritative P2P room engine running directly inside the room creator's app.
- * Uses PeerJS signaling over WebRTC DataChannels so zero backend server is required.
+ * Enforces strict host identity, passcode/lock/approval access control, kick/ban,
+ * input sanitization, and per-peer rate limiting before any room data or stream is shared.
  */
 export function createP2pHostRoom(
   roomCode: string,
-  initialSettings: { name?: string; isPublic?: boolean },
+  initialSettings: P2pInitialRoomSettings,
   callbacks: P2pTransportCallbacks,
 ): P2pTransportHandle {
   const normalizedCode = roomCode.trim().toUpperCase();
@@ -95,16 +263,21 @@ export function createP2pHostRoom(
     restored = null;
   }
 
+  let roomPasscode: string | null = sanitizePasscode(initialSettings.passcode);
+
   const settings: RoomSettings = {
     name:
       (initialSettings.name || restored?.settings?.name || '').trim().slice(0, 60) ||
       `Room ${normalizedCode}`,
-    isPublic: initialSettings.isPublic ?? restored?.settings?.isPublic ?? true,
+    isPublic: initialSettings.isPublic ?? restored?.settings?.isPublic ?? false,
     hostOnlyControls: Boolean(restored?.settings?.hostOnlyControls),
+    isLocked: initialSettings.isLocked ?? Boolean(restored?.settings?.isLocked),
+    hasPasscode: Boolean(roomPasscode),
+    requireApproval: initialSettings.requireApproval ?? Boolean(restored?.settings?.requireApproval),
   };
 
   let hostUserId = '';
-  let queue: TrackItem[] = Array.isArray(restored?.queue) ? restored.queue : [];
+  let queue: TrackItem[] = Array.isArray(restored?.queue) ? restored.queue.slice(0, MAX_QUEUE_SIZE) : [];
   let playback: PlaybackState = {
     currentTrackId:
       typeof restored?.playback?.currentTrackId === 'string' &&
@@ -127,7 +300,7 @@ export function createP2pHostRoom(
   const persistSnapshot = () => {
     try {
       const payload: HostSnapshot = {
-        settings: { ...settings },
+        settings: { ...settings, hasPasscode: Boolean(roomPasscode) },
         queue: [...queue],
         playback: { ...playback },
         messages: messages.slice(-120),
@@ -139,7 +312,30 @@ export function createP2pHostRoom(
   };
 
   const clientsByPeerKey = new Map<string, PeerClientRecord>();
+  const pendingApprovals = new Map<string, PendingApprovalRecord>();
+  const bannedPeerKeys = new Set<string>();
+  const bannedUserIds = new Set<string>();
+  const rateByPeerKey = new Map<string, PeerRateState>();
+  const failedAuthByPeerKey = new Map<string, FailedAuthState>();
+  const pendingOutboundByConn = new WeakMap<DataConnection, ServerWsMessage[]>();
   let closed = false;
+
+  const deliverOnConn = (conn: DataConnection, msg: ServerWsMessage) => {
+    if (closed) return;
+    if (!conn.open) {
+      const queued = pendingOutboundByConn.get(conn) ?? [];
+      if (queued.length < 32) {
+        queued.push(msg);
+        pendingOutboundByConn.set(conn, queued);
+      }
+      return;
+    }
+    try {
+      sendChunkedJson(conn, msg);
+    } catch {
+      // Ignore transient send error on closing channel
+    }
+  };
 
   const sendToClient = (client: PeerClientRecord, msg: ServerWsMessage) => {
     if (closed) return;
@@ -147,13 +343,12 @@ export function createP2pHostRoom(
       callbacks.onMessage(msg);
       return;
     }
-    if (client.conn.open) {
-      try {
-        client.conn.send(msg);
-      } catch {
-        // Ignore transient send error on closing channel
-      }
-    }
+    deliverOnConn(client.conn, msg);
+  };
+
+  const sendToHost = (msg: ServerWsMessage) => {
+    if (closed) return;
+    callbacks.onMessage(msg);
   };
 
   const broadcast = (msg: ServerWsMessage, excludeUserId?: string) => {
@@ -169,14 +364,30 @@ export function createP2pHostRoom(
       name: c.userName,
       avatarUrl: c.avatarUrl,
       accentColor: c.accentColor,
-      isHost: c.userId === hostUserId,
+      isHost: c.conn === null && c.userId === hostUserId,
       spotifyConnected: c.spotifyConnected,
       joinedAtMs: c.joinedAtMs,
     }));
 
+  const buildPendingRequests = (): PendingJoinRequest[] =>
+    Array.from(pendingApprovals.values()).map((entry) => ({
+      requestId: entry.requestId,
+      userId: entry.userId,
+      userName: entry.userName,
+      avatarUrl: entry.avatarUrl,
+      requestedAtMs: entry.requestedAtMs,
+    }));
+
+  const notifyHostPendingRequests = () => {
+    sendToHost({
+      type: 'room:pending_requests',
+      requests: buildPendingRequests(),
+    });
+  };
+
   const buildRoomState = (): RoomState => ({
     code: normalizedCode,
-    settings: { ...settings },
+    settings: { ...settings, hasPasscode: Boolean(roomPasscode) },
     hostUserId,
     users: buildUsers(),
     queue: [...queue],
@@ -200,7 +411,11 @@ export function createP2pHostRoom(
     broadcast({ type: 'chat:message', message: sysMsg });
   };
 
-  const canControl = (userId: string) => !settings.hostOnlyControls || userId === hostUserId;
+  const isLocalHost = (sender: PeerClientRecord) =>
+    sender.conn === null && sender.userId === hostUserId;
+
+  const canControl = (sender: PeerClientRecord) =>
+    !settings.hostOnlyControls || isLocalHost(sender);
 
   const findClientByUserId = (userId: string): PeerClientRecord | undefined => {
     for (const client of clientsByPeerKey.values()) {
@@ -209,52 +424,260 @@ export function createP2pHostRoom(
     return undefined;
   };
 
+  const resolveSafeRemoteUserId = (requestedId: unknown, peerKey: string): string => {
+    const candidate =
+      typeof requestedId === 'string' && SAFE_USER_ID_RE.test(requestedId)
+        ? requestedId
+        : randomId('guest');
+
+    // Never allow a remote peer to impersonate the host or hijack an active user's ID
+    if (candidate === hostUserId) {
+      return randomId('guest');
+    }
+    for (const existing of clientsByPeerKey.values()) {
+      if (existing.userId === candidate && existing.peerKey !== peerKey) {
+        return randomId('guest');
+      }
+    }
+    return candidate;
+  };
+
+  const checkRateLimit = (peerKey: string, msgType: ClientWsMessage['type']): boolean => {
+    const now = Date.now();
+    let state = rateByPeerKey.get(peerKey);
+    if (!state) {
+      state = { windowStart: now, count: 0, iceWindowStart: now, iceCount: 0 };
+      rateByPeerKey.set(peerKey, state);
+    }
+
+    if (msgType === 'webrtc:ice') {
+      if (now - state.iceWindowStart > 10_000) {
+        state.iceWindowStart = now;
+        state.iceCount = 0;
+      }
+      state.iceCount += 1;
+      return state.iceCount <= 160;
+    }
+
+    if (now - state.windowStart > 10_000) {
+      state.windowStart = now;
+      state.count = 0;
+    }
+    state.count += 1;
+    return state.count <= 45;
+  };
+
+  const closeConnSoon = (conn: DataConnection) => {
+    window.setTimeout(() => {
+      try {
+        conn.close();
+      } catch {
+        // Ignore close errors
+      }
+    }, 180);
+  };
+
+  const admitClient = (record: PeerClientRecord, announceJoin: boolean) => {
+    clientsByPeerKey.set(record.peerKey, record);
+    sendToClient(record, { type: 'room:state', state: buildRoomState() });
+    broadcast({ type: 'room:users', users: buildUsers(), hostUserId }, record.userId);
+    if (announceJoin) {
+      pushSystemMessage(`${record.userName} joined the room.`);
+    }
+  };
+
   const handleClientMessage = (
     peerKey: string,
     conn: DataConnection | null,
     msg: ClientWsMessage,
   ) => {
-    if (closed) return;
+    if (closed || !msg || typeof msg.type !== 'string') return;
+
+    // Rate-limit remote peers before parsing or dispatching
+    if (conn !== null && !checkRateLimit(peerKey, msg.type)) {
+      return;
+    }
 
     if (msg.type === 'sync:ping') {
       const target = clientsByPeerKey.get(peerKey);
       const pong: ServerWsMessage = {
         type: 'sync:pong',
-        clientTimeMs: msg.clientTimeMs,
+        clientTimeMs: typeof msg.clientTimeMs === 'number' ? msg.clientTimeMs : Date.now(),
         serverTimeMs: Date.now(),
       };
       if (target) sendToClient(target, pong);
       else if (conn === null) callbacks.onMessage(pong);
-      else if (conn.open) conn.send(pong);
+      else deliverOnConn(conn, pong);
       return;
     }
 
     if (msg.type === 'room:join') {
-      const cleanName = (msg.userName || 'Listener').trim().slice(0, 32) || 'Listener';
+      const cleanName =
+        (typeof msg.userName === 'string' ? msg.userName.trim().slice(0, 32) : '') || 'Listener';
+
+      // Local host process joining its own room
+      if (conn === null) {
+        const localId =
+          typeof msg.userId === 'string' && SAFE_USER_ID_RE.test(msg.userId)
+            ? msg.userId
+            : randomId('host');
+        hostUserId = localId;
+        const hostRecord: PeerClientRecord = {
+          peerKey,
+          userId: localId,
+          userName: cleanName,
+          avatarUrl: sanitizeAvatarDataUrl(msg.avatarUrl),
+          accentColor: hashColor(localId),
+          spotifyConnected: Boolean(msg.spotifyConnected),
+          joinedAtMs: Date.now(),
+          conn: null,
+        };
+        admitClient(hostRecord, false);
+        notifyHostPendingRequests();
+        return;
+      }
+
+      // Remote peer admission checks — ZERO room state is revealed until all gates pass
+      const requestedUserId =
+        typeof msg.userId === 'string' && SAFE_USER_ID_RE.test(msg.userId) ? msg.userId : '';
+
+      if (bannedPeerKeys.has(peerKey) || (requestedUserId && bannedUserIds.has(requestedUserId))) {
+        deliverOnConn(conn, {
+          type: 'room:rejected',
+          roomCode: normalizedCode,
+          reason: 'banned',
+          message: 'You have been banned from this room by the host.',
+        });
+        closeConnSoon(conn);
+        return;
+      }
+
+      if (settings.isLocked && !clientsByPeerKey.has(peerKey)) {
+        deliverOnConn(conn, {
+          type: 'room:rejected',
+          roomCode: normalizedCode,
+          reason: 'locked',
+          message: 'This room is locked by the host and not accepting new listeners.',
+        });
+        closeConnSoon(conn);
+        return;
+      }
+
+      if (clientsByPeerKey.size >= MAX_ROOM_USERS && !clientsByPeerKey.has(peerKey)) {
+        deliverOnConn(conn, {
+          type: 'room:rejected',
+          roomCode: normalizedCode,
+          reason: 'full',
+          message: 'This room has reached its listener limit.',
+        });
+        closeConnSoon(conn);
+        return;
+      }
+
+      // Passcode check with brute-force lockout
+      if (roomPasscode && !clientsByPeerKey.has(peerKey)) {
+        const now = Date.now();
+        const failState = failedAuthByPeerKey.get(peerKey);
+        if (failState && failState.lockedUntilMs > now) {
+          deliverOnConn(conn, {
+            type: 'room:auth_required',
+            roomCode: normalizedCode,
+            reason: 'rate_limited',
+            message: 'Too many incorrect passcode attempts. Please wait a minute and try again.',
+          });
+          return;
+        }
+
+        const provided = sanitizePasscode(msg.passcode);
+        if (!provided) {
+          deliverOnConn(conn, {
+            type: 'room:auth_required',
+            roomCode: normalizedCode,
+            reason: 'passcode',
+            message: 'Enter the room passcode to join.',
+          });
+          return;
+        }
+
+        if (!constantTimeEqual(provided, roomPasscode)) {
+          const nextFailures = (failState?.failures ?? 0) + 1;
+          const lockedUntilMs =
+            nextFailures >= MAX_PASSCODE_ATTEMPTS ? now + PASSCODE_LOCKOUT_MS : 0;
+          failedAuthByPeerKey.set(peerKey, {
+            failures: nextFailures >= MAX_PASSCODE_ATTEMPTS ? 0 : nextFailures,
+            lockedUntilMs,
+          });
+          deliverOnConn(conn, {
+            type: 'room:auth_required',
+            roomCode: normalizedCode,
+            reason: lockedUntilMs > 0 ? 'rate_limited' : 'invalid_passcode',
+            message:
+              lockedUntilMs > 0
+                ? 'Too many incorrect passcode attempts. Please wait a minute and try again.'
+                : 'Incorrect room passcode. Try again.',
+          });
+          return;
+        }
+
+        failedAuthByPeerKey.delete(peerKey);
+      }
+
+      const safeUserId = resolveSafeRemoteUserId(msg.userId, peerKey);
+      const safeAvatar = sanitizeAvatarDataUrl(msg.avatarUrl);
+
+      // Host approval / knock-to-join waiting lobby
+      if (settings.requireApproval && !clientsByPeerKey.has(peerKey)) {
+        // Deduplicate if this peer already has a pending request
+        for (const [reqId, existingReq] of pendingApprovals.entries()) {
+          if (existingReq.peerKey === peerKey) {
+            pendingApprovals.delete(reqId);
+          }
+        }
+        if (pendingApprovals.size >= MAX_PENDING_APPROVALS) {
+          deliverOnConn(conn, {
+            type: 'room:rejected',
+            roomCode: normalizedCode,
+            reason: 'full',
+            message: 'Too many pending join requests right now. Try again shortly.',
+          });
+          closeConnSoon(conn);
+          return;
+        }
+        const requestId = randomId('req');
+        pendingApprovals.set(requestId, {
+          requestId,
+          peerKey,
+          userId: safeUserId,
+          userName: cleanName,
+          avatarUrl: safeAvatar,
+          spotifyConnected: Boolean(msg.spotifyConnected),
+          conn,
+          requestedAtMs: Date.now(),
+        });
+        deliverOnConn(conn, {
+          type: 'room:waiting_approval',
+          roomCode: normalizedCode,
+          message: 'Waiting for the room host to approve your join request...',
+        });
+        notifyHostPendingRequests();
+        return;
+      }
+
       const client: PeerClientRecord = {
-        userId: msg.userId,
+        peerKey,
+        userId: safeUserId,
         userName: cleanName,
-        avatarUrl: sanitizeAvatarDataUrl(msg.avatarUrl),
-        accentColor: hashColor(msg.userId),
+        avatarUrl: safeAvatar,
+        accentColor: hashColor(safeUserId),
         spotifyConnected: Boolean(msg.spotifyConnected),
         joinedAtMs: Date.now(),
         conn,
       };
-      if (conn === null && !hostUserId) {
-        hostUserId = msg.userId;
-      } else if (!hostUserId) {
-        hostUserId = msg.userId;
-      }
-      clientsByPeerKey.set(peerKey, client);
-
-      sendToClient(client, { type: 'room:state', state: buildRoomState() });
-      broadcast({ type: 'room:users', users: buildUsers(), hostUserId }, client.userId);
-      if (conn !== null) {
-        pushSystemMessage(`${client.userName} joined the room.`);
-      }
+      admitClient(client, true);
       return;
     }
 
+    // All remaining actions require an admitted room member
     const sender = clientsByPeerKey.get(peerKey);
     if (!sender) return;
 
@@ -273,7 +696,7 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'chat:send') {
-      const text = msg.text.trim().slice(0, 500);
+      const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 400) : '';
       if (!text) return;
       const chat: ChatMessage = {
         id: randomId('msg'),
@@ -291,11 +714,10 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'reaction:send') {
-      const emoji = msg.emoji.trim().slice(0, 8);
-      if (!emoji) return;
+      if (typeof msg.emoji !== 'string' || !ALLOWED_REACTIONS.has(msg.emoji)) return;
       const reaction: RoomReaction = {
         id: randomId('rx'),
-        emoji,
+        emoji: msg.emoji,
         userName: sender.userName,
         createdAtMs: Date.now(),
       };
@@ -304,8 +726,11 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'room:settings') {
-      if (sender.userId !== hostUserId) {
-        sendToClient(sender, { type: 'error', message: 'Only the room host can change room settings.' });
+      if (!isLocalHost(sender)) {
+        sendToClient(sender, {
+          type: 'error',
+          message: 'Only the room host can change room settings.',
+        });
         return;
       }
       if (typeof msg.hostOnlyControls === 'boolean') {
@@ -317,15 +742,120 @@ export function createP2pHostRoom(
       if (typeof msg.isPublic === 'boolean') {
         settings.isPublic = msg.isPublic;
       }
-      broadcast({ type: 'room:settings_updated', settings: { ...settings } });
+      if (typeof msg.isLocked === 'boolean') {
+        settings.isLocked = msg.isLocked;
+      }
+      if (typeof msg.requireApproval === 'boolean') {
+        settings.requireApproval = msg.requireApproval;
+      }
+      if ('passcode' in msg) {
+        roomPasscode = sanitizePasscode(msg.passcode);
+        settings.hasPasscode = Boolean(roomPasscode);
+      }
+      broadcast({
+        type: 'room:settings_updated',
+        settings: { ...settings, hasPasscode: Boolean(roomPasscode) },
+      });
+      return;
+    }
+
+    if (msg.type === 'room:approve_join') {
+      if (!isLocalHost(sender)) return;
+      const req = pendingApprovals.get(msg.requestId);
+      if (!req) return;
+      pendingApprovals.delete(msg.requestId);
+      notifyHostPendingRequests();
+
+      if (!req.conn.open || bannedPeerKeys.has(req.peerKey) || bannedUserIds.has(req.userId)) {
+        return;
+      }
+
+      const safeUserId = resolveSafeRemoteUserId(req.userId, req.peerKey);
+      const client: PeerClientRecord = {
+        peerKey: req.peerKey,
+        userId: safeUserId,
+        userName: req.userName,
+        avatarUrl: req.avatarUrl,
+        accentColor: hashColor(safeUserId),
+        spotifyConnected: req.spotifyConnected,
+        joinedAtMs: Date.now(),
+        conn: req.conn,
+      };
+      admitClient(client, true);
+      return;
+    }
+
+    if (msg.type === 'room:deny_join') {
+      if (!isLocalHost(sender)) return;
+      const req = pendingApprovals.get(msg.requestId);
+      if (!req) return;
+      pendingApprovals.delete(msg.requestId);
+      notifyHostPendingRequests();
+
+      if (msg.ban) {
+        bannedPeerKeys.add(req.peerKey);
+        bannedUserIds.add(req.userId);
+      }
+      deliverOnConn(req.conn, {
+        type: 'room:rejected',
+        roomCode: normalizedCode,
+        reason: msg.ban ? 'banned' : 'denied',
+        message: msg.ban
+          ? 'Your request was declined and you were banned from this room.'
+          : 'The room host declined your join request.',
+      });
+      closeConnSoon(req.conn);
+      return;
+    }
+
+    if (msg.type === 'room:kick') {
+      if (!isLocalHost(sender)) {
+        sendToClient(sender, { type: 'error', message: 'Only the room host can remove listeners.' });
+        return;
+      }
+      const target = findClientByUserId(msg.targetUserId);
+      if (!target || target.conn === null || target.userId === hostUserId) return;
+
+      clientsByPeerKey.delete(target.peerKey);
+      if (msg.ban) {
+        bannedPeerKeys.add(target.peerKey);
+        bannedUserIds.add(target.userId);
+      }
+      if (liveStream && liveStream.streamerUserId === target.userId) {
+        liveStream = null;
+        broadcast({ type: 'webrtc:stream_updated', liveStream: null });
+      }
+      deliverOnConn(target.conn, {
+        type: 'room:kicked',
+        roomCode: normalizedCode,
+        banned: Boolean(msg.ban),
+        message: msg.ban
+          ? 'You were banned from this room by the host.'
+          : 'You were removed from this room by the host.',
+      });
+      closeConnSoon(target.conn);
+      broadcast({ type: 'room:users', users: buildUsers(), hostUserId });
+      pushSystemMessage(
+        msg.ban
+          ? `${target.userName} was banned by the host.`
+          : `${target.userName} was removed by the host.`,
+      );
       return;
     }
 
     if (msg.type === 'queue:add') {
-      const draft: ResolvedMediaDraft = msg.track;
+      if (queue.length >= MAX_QUEUE_SIZE) {
+        sendToClient(sender, { type: 'error', message: 'Queue limit reached (100 tracks).' });
+        return;
+      }
+      const cleanDraft = sanitizeTrackDraft(msg.track);
+      if (!cleanDraft) {
+        sendToClient(sender, { type: 'error', message: 'Blocked invalid or untrusted media track.' });
+        return;
+      }
       const item: TrackItem = {
         id: randomId('trk'),
-        ...draft,
+        ...cleanDraft,
         addedByUserId: sender.userId,
         addedByName: sender.userName,
         addedAtMs: Date.now(),
@@ -333,7 +863,7 @@ export function createP2pHostRoom(
       queue = [...queue, item];
 
       const shouldStart =
-        !playback.currentTrackId || (Boolean(msg.playImmediately) && canControl(sender.userId));
+        !playback.currentTrackId || (Boolean(msg.playImmediately) && canControl(sender));
       if (shouldStart) {
         playback = {
           currentTrackId: item.id,
@@ -353,12 +883,13 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'queue:remove') {
-      if (!canControl(sender.userId)) {
+      const idx = queue.findIndex((t) => t.id === msg.trackId);
+      if (idx === -1) return;
+      const targetTrack = queue[idx];
+      if (!canControl(sender) && targetTrack.addedByUserId !== sender.userId) {
         sendToClient(sender, { type: 'error', message: 'Host-only controls are enabled.' });
         return;
       }
-      const idx = queue.findIndex((t) => t.id === msg.trackId);
-      if (idx === -1) return;
       queue = queue.filter((t) => t.id !== msg.trackId);
       if (playback.currentTrackId === msg.trackId) {
         const nextItem = queue[idx] ?? queue[0] ?? null;
@@ -379,7 +910,7 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'queue:select') {
-      if (!canControl(sender.userId)) {
+      if (!canControl(sender)) {
         sendToClient(sender, { type: 'error', message: 'Host-only controls are enabled.' });
         return;
       }
@@ -400,7 +931,7 @@ export function createP2pHostRoom(
 
     if (msg.type === 'queue:next') {
       if (msg.endedTrackId && playback.currentTrackId !== msg.endedTrackId) return;
-      if (!msg.endedTrackId && !canControl(sender.userId)) return;
+      if (!msg.endedTrackId && !canControl(sender)) return;
       if (queue.length === 0) return;
       const curIdx = queue.findIndex((t) => t.id === playback.currentTrackId);
       const nextItem = queue[curIdx + 1] ?? queue[0] ?? null;
@@ -419,7 +950,7 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'queue:prev') {
-      if (!canControl(sender.userId) || queue.length === 0) return;
+      if (!canControl(sender) || queue.length === 0) return;
       const curIdx = queue.findIndex((t) => t.id === playback.currentTrackId);
       const prevIdx = curIdx > 0 ? curIdx - 1 : 0;
       const prevItem = queue[prevIdx] ?? null;
@@ -438,7 +969,7 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'playback:update') {
-      if (!canControl(sender.userId)) {
+      if (!canControl(sender)) {
         sendToClient(sender, {
           type: 'playback:sync',
           playback: { ...playback },
@@ -453,7 +984,7 @@ export function createP2pHostRoom(
       playback = {
         currentTrackId: nextTrackId,
         isPlaying: Boolean(msg.isPlaying),
-        positionSec: Math.max(0, Number.isFinite(msg.positionSec) ? msg.positionSec : 0),
+        positionSec: Math.max(0, Math.min(86_400, Number.isFinite(msg.positionSec) ? msg.positionSec : 0)),
         updatedAtMs: Date.now(),
       };
       broadcast({
@@ -464,16 +995,19 @@ export function createP2pHostRoom(
       return;
     }
 
-    // WebRTC live desktop audio signaling relay (runs over PeerJS DataChannel)
+    // WebRTC live desktop audio signaling relay (admitted members only)
     if (msg.type === 'webrtc:start') {
-      if (!canControl(sender.userId)) {
+      if (!canControl(sender)) {
         sendToClient(sender, { type: 'error', message: 'Host-only controls are enabled.' });
         return;
       }
+      const sourceLabel =
+        (typeof msg.sourceLabel === 'string' ? msg.sourceLabel.trim().slice(0, 60) : '') ||
+        'Desktop Audio';
       liveStream = {
         streamerUserId: sender.userId,
         streamerName: sender.userName,
-        sourceLabel: msg.sourceLabel.trim().slice(0, 60) || 'Desktop Audio',
+        sourceLabel,
         hasVideo: Boolean(msg.hasVideo),
         startedAtMs: Date.now(),
       };
@@ -483,7 +1017,7 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'webrtc:stop') {
-      if (liveStream && (liveStream.streamerUserId === sender.userId || sender.userId === hostUserId)) {
+      if (liveStream && (liveStream.streamerUserId === sender.userId || isLocalHost(sender))) {
         liveStream = null;
         broadcast({ type: 'webrtc:stream_updated', liveStream: null });
         pushSystemMessage(`${sender.userName} ended the live WebRTC broadcast.`);
@@ -505,36 +1039,52 @@ export function createP2pHostRoom(
     }
 
     if (msg.type === 'webrtc:offer') {
+      if (typeof msg.toUserId !== 'string' || !msg.sdp || typeof msg.sdp.sdp !== 'string') return;
+      if (msg.sdp.sdp.length > 24_000) return;
       const target = findClientByUserId(msg.toUserId);
       if (target) {
         sendToClient(target, {
           type: 'webrtc:offer',
           fromUserId: sender.userId,
-          sdp: msg.sdp,
+          sdp: { type: msg.sdp.type, sdp: msg.sdp.sdp },
         });
       }
       return;
     }
 
     if (msg.type === 'webrtc:answer') {
+      if (typeof msg.toUserId !== 'string' || !msg.sdp || typeof msg.sdp.sdp !== 'string') return;
+      if (msg.sdp.sdp.length > 24_000) return;
       const target = findClientByUserId(msg.toUserId);
       if (target) {
         sendToClient(target, {
           type: 'webrtc:answer',
           fromUserId: sender.userId,
-          sdp: msg.sdp,
+          sdp: { type: msg.sdp.type, sdp: msg.sdp.sdp },
         });
       }
       return;
     }
 
     if (msg.type === 'webrtc:ice') {
+      if (
+        typeof msg.toUserId !== 'string' ||
+        !msg.candidate ||
+        typeof msg.candidate.candidate !== 'string'
+      ) {
+        return;
+      }
+      if (msg.candidate.candidate.length > 4000) return;
       const target = findClientByUserId(msg.toUserId);
       if (target) {
         sendToClient(target, {
           type: 'webrtc:ice',
           fromUserId: sender.userId,
-          candidate: msg.candidate,
+          candidate: {
+            candidate: msg.candidate.candidate,
+            sdpMid: msg.candidate.sdpMid ?? null,
+            sdpMLineIndex: msg.candidate.sdpMLineIndex ?? null,
+          },
         });
       }
     }
@@ -567,14 +1117,52 @@ export function createP2pHostRoom(
 
   peer.on('connection', (conn) => {
     const peerKey = conn.peer;
-    conn.on('data', (raw) => {
-      if (!raw || typeof raw !== 'object') return;
-      handleClientMessage(peerKey, conn, raw as ClientWsMessage);
+    if (bannedPeerKeys.has(peerKey)) {
+      conn.on('open', () => {
+        deliverOnConn(conn, {
+          type: 'room:rejected',
+          roomCode: normalizedCode,
+          reason: 'banned',
+          message: 'You have been banned from this room by the host.',
+        });
+        closeConnSoon(conn);
+      });
+      return;
+    }
+
+    const receivePacket = createPacketReceiver<ClientWsMessage>((msg) => {
+      handleClientMessage(peerKey, conn, msg);
     });
+
+    conn.on('open', () => {
+      const queued = pendingOutboundByConn.get(conn);
+      if (!queued || queued.length === 0) return;
+      pendingOutboundByConn.delete(conn);
+      for (const msg of queued) {
+        deliverOnConn(conn, msg);
+      }
+    });
+
+    conn.on('data', (raw) => {
+      receivePacket(raw);
+    });
+
     const handleDisconnect = () => {
+      let removedPending = false;
+      for (const [reqId, req] of pendingApprovals.entries()) {
+        if (req.peerKey === peerKey) {
+          pendingApprovals.delete(reqId);
+          removedPending = true;
+        }
+      }
+      if (removedPending) {
+        notifyHostPendingRequests();
+      }
+
       const departed = clientsByPeerKey.get(peerKey);
       if (!departed) return;
       clientsByPeerKey.delete(peerKey);
+      rateByPeerKey.delete(peerKey);
       if (liveStream && liveStream.streamerUserId === departed.userId) {
         liveStream = null;
         broadcast({ type: 'webrtc:stream_updated', liveStream: null });
@@ -582,8 +1170,13 @@ export function createP2pHostRoom(
       broadcast({ type: 'room:users', users: buildUsers(), hostUserId });
       pushSystemMessage(`${departed.userName} left the room.`);
     };
+
     conn.on('close', handleDisconnect);
-    conn.on('error', handleDisconnect);
+    conn.on('error', () => {
+      if (!conn.open) {
+        handleDisconnect();
+      }
+    });
   });
 
   peer.on('error', (err) => {
@@ -621,14 +1214,18 @@ export function createP2pHostRoom(
       for (const client of clientsByPeerKey.values()) {
         client.conn?.close();
       }
+      for (const req of pendingApprovals.values()) {
+        req.conn.close();
+      }
       clientsByPeerKey.clear();
+      pendingApprovals.clear();
       peer.destroy();
     },
   };
 }
 
 /**
- * Joins an existing P2P host-hosted room using its short room code.
+ * Joins an existing P2P host-hosted room using its room code.
  */
 export function joinP2pHostedRoom(
   roomCode: string,
@@ -655,6 +1252,7 @@ export function joinP2pHostedRoom(
   let conn: DataConnection | null = null;
   let closed = false;
   let openedOnce = false;
+  let rejectedOrKicked = false;
   let attempt = 0;
   let retryTimer: number | null = null;
   let connectTimeout: number | null = null;
@@ -683,7 +1281,7 @@ export function joinP2pHostedRoom(
           return;
         }
         callbacks.onError(
-          `Could not connect to room ${normalizedCode}. Make sure both users are on v0.1.3+ and the host's room is open.`,
+          `Could not connect to room ${normalizedCode}. Make sure both users are on the latest Soundroom version and the host's room is open.`,
         );
         callbacks.onClose('timeout');
       }
@@ -694,6 +1292,14 @@ export function joinP2pHostedRoom(
       serialization: 'json',
     });
 
+    const receivePacket = createPacketReceiver<ServerWsMessage>((msg) => {
+      if (closed) return;
+      if (msg.type === 'room:rejected' || msg.type === 'room:kicked') {
+        rejectedOrKicked = true;
+      }
+      callbacks.onMessage(msg);
+    });
+
     conn.on('open', () => {
       if (closed) return;
       openedOnce = true;
@@ -702,24 +1308,27 @@ export function joinP2pHostedRoom(
     });
 
     conn.on('data', (raw) => {
-      if (closed || !raw || typeof raw !== 'object') return;
-      callbacks.onMessage(raw as ServerWsMessage);
+      if (closed) return;
+      receivePacket(raw);
     });
 
     conn.on('close', () => {
       clearTimers();
       if (!closed && openedOnce) {
-        callbacks.onError(`Host closed room ${normalizedCode}.`);
-        callbacks.onClose('host-closed');
+        if (!rejectedOrKicked) {
+          callbacks.onError(`Host closed room ${normalizedCode}.`);
+        }
+        callbacks.onClose(rejectedOrKicked ? 'rejected' : 'host-closed');
       }
     });
 
     conn.on('error', () => {
+      if (closed || conn?.open) return;
       clearTimers();
-      if (!closed) {
+      if (!rejectedOrKicked) {
         callbacks.onError(`Lost connection to room ${normalizedCode} host.`);
-        callbacks.onClose('error');
       }
+      callbacks.onClose('error');
     });
   };
 
@@ -738,7 +1347,7 @@ export function joinP2pHostedRoom(
     }
     clearTimers();
     const friendly = rawMsg.includes('Could not connect to peer')
-      ? `Room ${normalizedCode} was not found. Make sure both users are on the latest Soundroom version (v0.1.3+) and the host's room is open.`
+      ? `Room ${normalizedCode} was not found. Make sure both users are on the latest Soundroom version and the host's room is open.`
       : rawMsg;
     callbacks.onError(friendly);
     callbacks.onClose('peer-error');
@@ -748,7 +1357,7 @@ export function joinP2pHostedRoom(
     send: (payload: ClientWsMessage) => {
       if (conn && conn.open) {
         try {
-          conn.send(payload);
+          sendChunkedJson(conn, payload);
         } catch {
           // Ignore send errors on closing channel
         }

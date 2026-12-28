@@ -12,9 +12,11 @@ import {
   searchAppleCatalog,
   searchSpotifyCatalog,
   searchYouTubeCatalog,
+  SpotifyApiError,
 } from './server/mediaResolver.ts';
 import {
   attachRoomSocket,
+  canAcceptUploadForRoom,
   createRoomViaApi,
   getUploadedAudio,
   listPublicRooms,
@@ -36,22 +38,86 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/flac',
 ]);
 
+const EXTRA_ALLOWED_ORIGINS = new Set(
+  (process.env['ALLOWED_ORIGINS'] || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
+
+function isAllowedCorsOrigin(origin: string, reqHost: string | undefined): boolean {
+  if (
+    origin === 'tauri://localhost' ||
+    origin === 'http://tauri.localhost' ||
+    origin === 'https://tauri.localhost' ||
+    EXTRA_ALLOWED_ORIGINS.has(origin)
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    if (reqHost && parsed.host.toLowerCase() === reqHost.toLowerCase()) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function createIpRateLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, { windowStart: number; count: number }>();
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    if (buckets.size > 4000) {
+      for (const [key, entry] of buckets.entries()) {
+        if (now - entry.windowStart > windowMs) buckets.delete(key);
+      }
+    }
+    let entry = buckets.get(ip);
+    if (!entry || now - entry.windowStart > windowMs) {
+      entry = { windowStart: now, count: 0 };
+      buckets.set(ip, entry);
+    }
+    entry.count += 1;
+    if (entry.count > maxRequests) {
+      res.status(429).json({ error: 'Too many requests. Please slow down and try again shortly.' });
+      return;
+    }
+    next();
+  };
+}
+
+const roomCreateLimiter = createIpRateLimiter(20, 60_000);
+const mediaResolveLimiter = createIpRateLimiter(60, 60_000);
+const uploadLimiter = createIpRateLimiter(15, 60_000);
+
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
 
-// Allow packaged Tauri desktop apps (tauri://localhost, http://tauri.localhost)
-// and remote Soundroom clients to connect to this relay server cleanly.
+// Baseline security headers & restricted CORS (allows same-origin, localhost dev,
+// packaged Tauri desktop WebViews, and explicitly configured ALLOWED_ORIGINS).
 app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=()');
+
   const origin = req.headers.origin;
-  if (origin) {
+  if (origin && isAllowedCorsOrigin(origin, req.headers.host)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-  } else {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Track-Title');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Track-Title');
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
@@ -87,16 +153,25 @@ app.get('/api/rooms', (_req, res) => {
   res.json({ rooms: listPublicRooms() });
 });
 
-app.post('/api/rooms', (req, res) => {
-  const body = req.body as { name?: string; isPublic?: boolean };
+app.post('/api/rooms', roomCreateLimiter, (req, res) => {
+  const body = req.body as {
+    name?: string;
+    isPublic?: boolean;
+    passcode?: string | null;
+    requireApproval?: boolean;
+    isLocked?: boolean;
+  };
   const created = createRoomViaApi({
     name: typeof body?.name === 'string' ? body.name : undefined,
     isPublic: typeof body?.isPublic === 'boolean' ? body.isPublic : true,
+    passcode: typeof body?.passcode === 'string' ? body.passcode : null,
+    requireApproval: typeof body?.requireApproval === 'boolean' ? body.requireApproval : false,
+    isLocked: typeof body?.isLocked === 'boolean' ? body.isLocked : false,
   });
   res.status(201).json(created);
 });
 
-app.post('/api/resolve', async (req, res) => {
+app.post('/api/resolve', mediaResolveLimiter, async (req, res) => {
   const body = req.body as { url?: string };
   if (typeof body?.url !== 'string') {
     res.status(400).json({ error: 'Please enter a media URL.' });
@@ -115,7 +190,7 @@ app.post('/api/resolve', async (req, res) => {
   }
 });
 
-app.get('/api/search', async (req, res) => {
+app.get('/api/search', mediaResolveLimiter, async (req, res) => {
   const query = typeof req.query['q'] === 'string' ? req.query['q'] : '';
   const source = typeof req.query['source'] === 'string' ? req.query['source'] : 'youtube';
 
@@ -136,8 +211,15 @@ app.get('/api/search', async (req, res) => {
       res.status(401).json({ error: 'Connect Spotify via PKCE to search the Spotify catalog.' });
       return;
     }
-    const results = await searchSpotifyCatalog(query, spotifyAccessToken);
-    res.json({ results });
+    try {
+      const results = await searchSpotifyCatalog(query, spotifyAccessToken);
+      res.json({ results });
+    } catch (err) {
+      const status = err instanceof SpotifyApiError ? err.status : 502;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : 'Spotify search failed.',
+      });
+    }
     return;
   }
 
@@ -151,8 +233,15 @@ app.get('/api/spotify/liked', async (req, res) => {
     res.status(401).json({ error: 'Connect Spotify via PKCE to browse Liked Songs.' });
     return;
   }
-  const tracks = await getSpotifyLikedTracks(spotifyAccessToken);
-  res.json({ tracks });
+  try {
+    const tracks = await getSpotifyLikedTracks(spotifyAccessToken);
+    res.json({ tracks });
+  } catch (err) {
+    const status = err instanceof SpotifyApiError ? err.status : 502;
+    res.status(status).json({
+      error: err instanceof Error ? err.message : 'Could not load Liked Songs.',
+    });
+  }
 });
 
 app.get('/api/spotify/playlists', async (req, res) => {
@@ -161,8 +250,15 @@ app.get('/api/spotify/playlists', async (req, res) => {
     res.status(401).json({ error: 'Connect Spotify via PKCE to browse playlists.' });
     return;
   }
-  const playlists = await getSpotifyPlaylists(spotifyAccessToken);
-  res.json({ playlists });
+  try {
+    const playlists = await getSpotifyPlaylists(spotifyAccessToken);
+    res.json({ playlists });
+  } catch (err) {
+    const status = err instanceof SpotifyApiError ? err.status : 502;
+    res.status(status).json({
+      error: err instanceof Error ? err.message : 'Could not load Spotify playlists.',
+    });
+  }
 });
 
 app.get('/api/spotify/playlists/:playlistId/tracks', async (req, res) => {
@@ -176,17 +272,30 @@ app.get('/api/spotify/playlists/:playlistId/tracks', async (req, res) => {
     res.status(400).json({ error: 'Invalid Spotify playlist ID.' });
     return;
   }
-  const tracks = await getSpotifyPlaylistTracks(playlistId, spotifyAccessToken);
-  res.json({ tracks });
+  try {
+    const tracks = await getSpotifyPlaylistTracks(playlistId, spotifyAccessToken);
+    res.json({ tracks });
+  } catch (err) {
+    const status = err instanceof SpotifyApiError ? err.status : 502;
+    res.status(status).json({
+      error: err instanceof Error ? err.message : 'Unable to load playlist tracks.',
+    });
+  }
 });
 
 app.post(
   '/api/rooms/:code/upload',
+  uploadLimiter,
   express.raw({ type: '*/*', limit: '15mb' }),
   (req, res) => {
     const roomCode = normalizeRoomCode(String(req.params['code'] ?? ''));
     if (!roomCode) {
       res.status(400).json({ error: 'Invalid room code.' });
+      return;
+    }
+
+    if (!canAcceptUploadForRoom(roomCode)) {
+      res.status(403).json({ error: 'Uploads are only accepted for active, unlocked rooms.' });
       return;
     }
 
@@ -278,9 +387,14 @@ async function startServer() {
 
   // Real-time WebSocket endpoint for room sync, chat, and WebRTC peer-to-peer signaling.
   // Use noServer so non-/ws upgrade requests (such as Vite dev client) are never destroyed.
-  const wss = new WebSocketServer({ noServer: true });
-  wss.on('connection', (socket) => {
-    attachRoomSocket(socket);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
+  wss.on('connection', (socket, request) => {
+    const forwarded = request.headers['x-forwarded-for'];
+    const rawIp =
+      typeof forwarded === 'string' && forwarded.trim()
+        ? forwarded.split(',')[0].trim()
+        : request.socket.remoteAddress || 'unknown';
+    attachRoomSocket(socket, rawIp);
   });
 
   server.on('upgrade', (request, socket, head) => {

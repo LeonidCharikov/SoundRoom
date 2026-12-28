@@ -1,16 +1,22 @@
 import { useState } from 'react';
-import { Loader2, Radio, Server, X } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Lock, Radio, Server, ShieldCheck, X } from 'lucide-react';
 import { apiUrl, getServerBaseUrl, isP2pHostMode } from '../lib/serverConfig';
 import { generateP2pRoomCode } from '../services/p2pRoomTransport';
+
+export interface CreatedRoomMeta {
+  name: string;
+  isPublic: boolean;
+  p2pRole?: 'host' | 'join';
+  passcode?: string | null;
+  requireApproval?: boolean;
+  hostToken?: string;
+}
 
 interface CreateRoomModalProps {
   open: boolean;
   defaultOwnerName: string;
   onClose: () => void;
-  onCreated: (
-    code: string,
-    meta: { name: string; isPublic: boolean; p2pRole?: 'host' | 'join' },
-  ) => void;
+  onCreated: (code: string, meta: CreatedRoomMeta) => void;
   onOpenServerModal: () => void;
 }
 
@@ -22,7 +28,10 @@ export function CreateRoomModal({
   onOpenServerModal,
 }: CreateRoomModalProps) {
   const [name, setName] = useState('');
-  const [isPublic, setIsPublic] = useState(true);
+  const [passcode, setPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
+  const [requireApproval, setRequireApproval] = useState(false);
+  const [isPublic, setIsPublic] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showServerShortcut, setShowServerShortcut] = useState(false);
@@ -31,18 +40,32 @@ export function CreateRoomModal({
 
   const p2pMode = isP2pHostMode();
 
+  const resetForm = () => {
+    setName('');
+    setPasscode('');
+    setShowPasscode(false);
+    setRequireApproval(false);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setShowServerShortcut(false);
 
     const roomTitle = name.trim() || `${defaultOwnerName.trim() || 'Listener'}’s Studio`;
+    const cleanPasscode = passcode.trim().slice(0, 64) || null;
 
     // Peer-Hosted desktop mode: room creator hosts directly with zero server setup
     if (p2pMode) {
       const code = generateP2pRoomCode();
-      setName('');
-      onCreated(code, { name: roomTitle, isPublic: false, p2pRole: 'host' });
+      resetForm();
+      onCreated(code, {
+        name: roomTitle,
+        isPublic: false,
+        p2pRole: 'host',
+        passcode: cleanPasscode,
+        requireApproval,
+      });
       onClose();
       return;
     }
@@ -52,15 +75,31 @@ export function CreateRoomModal({
       const resp = await fetch(apiUrl('/api/rooms'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: roomTitle, isPublic }),
+        body: JSON.stringify({
+          name: roomTitle,
+          isPublic,
+          passcode: cleanPasscode,
+          requireApproval,
+        }),
       });
-      const data = (await resp.json()) as { code?: string; name?: string; error?: string };
+      const data = (await resp.json()) as {
+        code?: string;
+        name?: string;
+        hostToken?: string;
+        error?: string;
+      };
       if (!resp.ok || !data.code) {
         setError(data.error || 'Could not create room.');
         return;
       }
-      setName('');
-      onCreated(data.code, { name: data.name || roomTitle, isPublic });
+      resetForm();
+      onCreated(data.code, {
+        name: data.name || roomTitle,
+        isPublic,
+        passcode: cleanPasscode,
+        requireApproval,
+        hostToken: data.hostToken,
+      });
       onClose();
     } catch {
       const target = getServerBaseUrl();
@@ -102,8 +141,8 @@ export function CreateRoomModal({
             <div className="flex items-start gap-2.5 p-3 rounded-lg bg-[#0B0C10] border border-white/[0.08] text-xs text-[#D1D5DB]">
               <Radio className="w-4 h-4 text-[#34D399] shrink-0 mt-0.5" />
               <p className="leading-relaxed">
-                Hosted directly from your desktop app — share the 6-character room code with friends
-                so they can join peer-to-peer with no server URL needed.
+                Hosted directly from your desktop app with an 8-character unguessable room code —
+                add a passcode or host approval below for extra privacy.
               </p>
             </div>
           )}
@@ -124,6 +163,54 @@ export function CreateRoomModal({
             />
           </div>
 
+          {/* Room Access Protection */}
+          <div className="p-3.5 rounded-lg bg-[#0B0C10] border border-white/[0.08] space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-white">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
+              <span>Room Protection</span>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="modal-room-passcode" className="flex items-center gap-1.5 text-xs text-[#9CA3AF]">
+                <Lock className="w-3 h-3" />
+                <span>Room passcode (optional)</span>
+              </label>
+              <div className="relative">
+                <input
+                  id="modal-room-passcode"
+                  type={showPasscode ? 'text' : 'password'}
+                  maxLength={64}
+                  autoComplete="new-password"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Leave blank for code-only access"
+                  className="w-full pl-3 pr-9 py-2 text-xs text-white placeholder-[#6B7280] bg-[#14171F] border border-white/[0.1] rounded-md focus:outline-none focus:border-[#F97316]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPasscode((v) => !v)}
+                  aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#9CA3AF] hover:text-white"
+                >
+                  {showPasscode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requireApproval}
+                onChange={(e) => setRequireApproval(e.target.checked)}
+                className="mt-0.5 rounded border-white/20 bg-[#14171F] accent-[#F97316]"
+              />
+              <span className="leading-snug">
+                Require host approval (Knock-to-Join) — guests wait in a private lobby until you
+                let them in
+              </span>
+            </label>
+          </div>
+
           {!p2pMode && (
             <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
               <input
@@ -132,7 +219,7 @@ export function CreateRoomModal({
                 onChange={(e) => setIsPublic(e.target.checked)}
                 className="rounded border-white/20 bg-[#0B0C10] accent-[#F97316]"
               />
-              <span>Show in Rooms Directory</span>
+              <span>List in public Rooms Directory</span>
             </label>
           )}
 

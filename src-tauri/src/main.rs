@@ -53,18 +53,31 @@ fn is_allowed_music_url(raw: &str) -> bool {
     )
 }
 
+const MAX_PROXY_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
 #[tauri::command]
 async fn proxy_http_get(url: String) -> Result<String, String> {
     if !is_allowed_music_url(&url) {
         return Err("Blocked URL host.".to_string());
     }
 
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 3 {
+            return attempt.error("Too many redirects.");
+        }
+        if !is_allowed_music_url(attempt.url().as_str()) {
+            return attempt.error("Blocked redirect to untrusted host.");
+        }
+        attempt.follow()
+    });
+
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
+        .redirect(redirect_policy)
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let resp = client
+    let mut resp = client
         .get(&url)
         .header(
             "User-Agent",
@@ -79,9 +92,25 @@ async fn proxy_http_get(url: String) -> Result<String, String> {
         return Err(format!("Upstream returned HTTP {}", resp.status().as_u16()));
     }
 
-    resp.text()
+    if let Some(len) = resp.content_length() {
+        if len as usize > MAX_PROXY_RESPONSE_BYTES {
+            return Err("Upstream response exceeded size limit.".to_string());
+        }
+    }
+
+    let mut body_bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("Failed to read response: {e}"))
+        .map_err(|e| format!("Failed to read response: {e}"))?
+    {
+        if body_bytes.len().saturating_add(chunk.len()) > MAX_PROXY_RESPONSE_BYTES {
+            return Err("Upstream response exceeded size limit.".to_string());
+        }
+        body_bytes.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(body_bytes).map_err(|_| "Upstream response was not valid UTF-8.".to_string())
 }
 
 fn percent_decode(input: &str) -> String {
@@ -208,7 +237,7 @@ fn start_spotify_oauth_loopback(app: AppHandle, auth_url: String) -> Result<(), 
                             "<!doctype html><html><body style=\"background:#090A0D;color:#F3F4F6;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>Sign-In Cancelled</h2><p style=\"color:#9CA3AF\">You can close this tab and return to Soundroom.</p></div></body></html>"
                         };
                         let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
                             body
                         );

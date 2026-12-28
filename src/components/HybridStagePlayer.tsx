@@ -7,6 +7,7 @@ import {
   getPlatformLabel,
   getSyncModeLabel,
 } from '../lib/platformMeta';
+import { isSafeAudioUrl, isSafeEmbedUrl, isSafeHttpsUrl } from '../lib/security';
 import { resolveMediaAssetUrl } from '../lib/serverConfig';
 import type { PlaybackState, RoomReaction, SpotifyAuthStatus, TrackItem } from '../types';
 
@@ -249,7 +250,8 @@ export function HybridStagePlayer({
     }
 
     let cancelled = false;
-    const videoId = track.externalId;
+    const videoId = /^[a-zA-Z0-9_-]{6,20}$/.test(track.externalId) ? track.externalId : '';
+    if (!videoId) return;
 
     const syncYouTubeToState = (player: YTPlayerInstance, forceLoad = false) => {
       const pb = playbackRef.current;
@@ -385,13 +387,17 @@ export function HybridStagePlayer({
   }, [isYouTube, playback, computeTargetPosition]);
 
   // --- 2. HTML5 Audio & Apple Music Synced Preview ---
+  const safeAudioUrl = isSafeAudioUrl(track?.audioUrl);
+  const safeEmbedUrl = isSafeEmbedUrl(track?.embedUrl);
+  const safeSourceUrl = isSafeHttpsUrl(track?.sourceUrl);
+
   const usesHtmlAudio =
-    Boolean(track?.audioUrl) &&
+    Boolean(safeAudioUrl) &&
     (track?.platform === 'local_audio' || (track?.platform === 'apple_music' && appleMode === 'preview'));
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!usesHtmlAudio || !audio || !track?.audioUrl) return;
+    if (!usesHtmlAudio || !audio || !safeAudioUrl) return;
 
     const targetPos = computeTargetPosition(playback);
     remoteSyncUntilRef.current = Date.now() + 800;
@@ -568,7 +574,10 @@ export function HybridStagePlayer({
     }
   }, [resyncNonce, handleForceResync]);
 
-  const artworkSrc = !artworkFailed && track?.artworkUrl ? track.artworkUrl : DEFAULT_TRACK_ART;
+  const artworkSrc =
+    !artworkFailed && track?.artworkUrl
+      ? isSafeHttpsUrl(track.artworkUrl) ?? DEFAULT_TRACK_ART
+      : DEFAULT_TRACK_ART;
 
   return (
     <section className="flex flex-col bg-[#14171F] border border-white/[0.08] rounded-xl overflow-hidden">
@@ -651,9 +660,9 @@ export function HybridStagePlayer({
               </div>
             )}
 
-          {track?.sourceUrl && track.sourceUrl.startsWith('https://') && (
+          {safeSourceUrl && safeSourceUrl.startsWith('https://') && (
             <a
-              href={track.sourceUrl}
+              href={safeSourceUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
@@ -724,7 +733,7 @@ export function HybridStagePlayer({
             </div>
             <audio
               ref={audioRef}
-              src={resolveMediaAssetUrl(track.audioUrl) ?? undefined}
+              src={resolveMediaAssetUrl(safeAudioUrl) ?? undefined}
               preload="auto"
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
@@ -774,13 +783,14 @@ export function HybridStagePlayer({
           ) : (
             <div className="w-full h-full flex flex-col justify-between p-4 bg-[#0B0C10]">
               <div className="flex-1 flex items-center justify-center">
-                {track.embedUrl ? (
+                {safeEmbedUrl ? (
                   <iframe
-                    key={track.embedUrl}
-                    src={track.embedUrl}
+                    key={safeEmbedUrl}
+                    src={safeEmbedUrl}
                     title={track.title}
                     className="w-full max-w-2xl h-full rounded-lg border-0"
                     allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                    referrerPolicy="no-referrer"
                     loading="lazy"
                   />
                 ) : (
@@ -801,25 +811,27 @@ export function HybridStagePlayer({
               )}
             </div>
           )
-        ) : track.platform === 'apple_music' && track.embedUrl ? (
+        ) : track.platform === 'apple_music' && safeEmbedUrl ? (
           <div className="w-full h-full flex items-center justify-center p-4 bg-[#0B0C10]">
             <iframe
-              key={track.embedUrl}
-              src={track.embedUrl}
+              key={safeEmbedUrl}
+              src={safeEmbedUrl}
               title={track.title}
               className="w-full max-w-2xl h-full rounded-lg border-0 bg-transparent"
               allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
+              referrerPolicy="no-referrer"
               sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
             />
           </div>
-        ) : track.platform === 'soundcloud' && track.embedUrl ? (
+        ) : track.platform === 'soundcloud' && safeEmbedUrl ? (
           <div className="w-full h-full flex items-center justify-center p-4 bg-[#0B0C10]">
             <iframe
-              key={track.embedUrl}
-              src={track.embedUrl}
+              key={safeEmbedUrl}
+              src={safeEmbedUrl}
               title={track.title}
               className="w-full max-w-2xl h-full rounded-lg border-0"
               allow="autoplay"
+              referrerPolicy="no-referrer"
             />
           </div>
         ) : (

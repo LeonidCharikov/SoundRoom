@@ -80,10 +80,18 @@ export function SpotifyConnectModal({
                   Connected as {status.displayName || 'Spotify User'}
                 </p>
                 <p className="text-xs text-[#9CA3AF]">
-                  Plan: {status.product || 'Standard'} · Authenticated with secret-free OAuth 2.0
+                  Plan: {status.product || 'Unknown'} · Authenticated with secret-free OAuth 2.0
                   PKCE.
                 </p>
               </div>
+              {error && (
+                <p
+                  role="alert"
+                  className="p-3 rounded-lg bg-[#DC2626]/10 border border-[#F87171]/30 text-xs text-[#FCA5A5] leading-relaxed"
+                >
+                  {error}
+                </p>
+              )}
               <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"

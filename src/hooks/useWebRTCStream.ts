@@ -6,6 +6,12 @@ const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    {
+      urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+      username: 'peerjs',
+      credential: 'peerjsp',
+    },
   ],
 };
 
@@ -36,7 +42,21 @@ export function useWebRTCStream({
   const localStreamRef = useRef<MediaStream | null>(null);
   const broadcasterPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const listenerPeerRef = useRef<RTCPeerConnection | null>(null);
+  const pendingIceRef = useRef<WeakMap<RTCPeerConnection, RTCIceCandidateInit[]>>(new WeakMap());
   const isBroadcastingRef = useRef(false);
+
+  const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
+    const queued = pendingIceRef.current.get(pc);
+    if (!queued || queued.length === 0) return;
+    pendingIceRef.current.delete(pc);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // Ignore stale ICE candidates
+      }
+    }
+  }, []);
 
   const updateListenerCount = useCallback(() => {
     let activeCount = 0;
@@ -226,6 +246,7 @@ export function useWebRTCStream({
         if (!pc) return;
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await flushPendingIce(pc);
         } catch {
           // Ignore stale SDP answers
         }
@@ -268,6 +289,7 @@ export function useWebRTCStream({
 
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+          await flushPendingIce(pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           if (pc.localDescription) {
@@ -289,14 +311,20 @@ export function useWebRTCStream({
           ? broadcasterPeersRef.current.get(signal.fromUserId)
           : listenerPeerRef.current;
         if (!targetPc) return;
+        if (!targetPc.remoteDescription) {
+          const queued = pendingIceRef.current.get(targetPc) ?? [];
+          queued.push(signal.candidate);
+          pendingIceRef.current.set(targetPc, queued);
+          return;
+        }
         try {
           await targetPc.addIceCandidate(new RTCIceCandidate(signal.candidate));
         } catch {
-          // Ignore candidates arriving before remote description
+          // Ignore stale ICE candidates
         }
       }
     });
-  }, [closeListenerPeer, sendSignal, subscribeSignal, updateListenerCount]);
+  }, [closeListenerPeer, flushPendingIce, sendSignal, subscribeSignal, updateListenerCount]);
 
   // Automatically request WebRTC offer when someone else in the room is broadcasting
   useEffect(() => {
@@ -339,6 +367,18 @@ export function useWebRTCStream({
     sendSignal({ type: 'webrtc:request_offer' });
   }, [closeListenerPeer, liveStream, sendSignal, userId]);
 
+  const disconnectPeer = useCallback(
+    (targetUserId: string) => {
+      const pc = broadcasterPeersRef.current.get(targetUserId);
+      if (pc) {
+        pc.close();
+        broadcasterPeersRef.current.delete(targetUserId);
+        updateListenerCount();
+      }
+    },
+    [updateListenerCount],
+  );
+
   return {
     localStream,
     remoteStream,
@@ -349,6 +389,7 @@ export function useWebRTCStream({
     startBroadcast,
     stopBroadcast,
     reconnectStream,
+    disconnectPeer,
     clearStreamError: () => setStreamError(null),
   };
 }

@@ -1,14 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Ban,
+  Check,
   Crown,
+  DoorClosed,
+  DoorOpen,
+  KeyRound,
   ListMusic,
   Lock,
   MessageSquare,
   Play,
   Send,
+  ShieldCheck,
   Trash2,
   Unlock,
+  UserCheck,
+  UserX,
   Users,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_TRACK_ART,
@@ -16,7 +25,13 @@ import {
   getInitials,
   getPlatformLabel,
 } from '../lib/platformMeta';
-import type { ChatMessage, RoomSettings, RoomUser, TrackItem } from '../types';
+import type {
+  ChatMessage,
+  PendingJoinRequest,
+  RoomSettings,
+  RoomUser,
+  TrackItem,
+} from '../types';
 
 type SidebarTab = 'queue' | 'chat' | 'listeners';
 
@@ -27,6 +42,7 @@ interface RoomSidebarProps {
   currentTrackId: string | null;
   messages: ChatMessage[];
   users: RoomUser[];
+  pendingRequests: PendingJoinRequest[];
   settings: RoomSettings;
   currentUserId: string;
   isHost: boolean;
@@ -35,7 +51,16 @@ interface RoomSidebarProps {
   onRemoveTrack: (trackId: string) => void;
   onSendChat: (text: string) => void;
   onSendReaction: (emoji: string) => void;
-  onUpdateSettings: (patch: { hostOnlyControls?: boolean; isPublic?: boolean }) => void;
+  onUpdateSettings: (patch: {
+    hostOnlyControls?: boolean;
+    isPublic?: boolean;
+    isLocked?: boolean;
+    requireApproval?: boolean;
+    passcode?: string | null;
+  }) => void;
+  onKickUser: (targetUserId: string, ban?: boolean) => void;
+  onApproveJoin: (requestId: string) => void;
+  onDenyJoin: (requestId: string, ban?: boolean) => void;
 }
 
 export function RoomSidebar({
@@ -43,6 +68,7 @@ export function RoomSidebar({
   currentTrackId,
   messages,
   users,
+  pendingRequests,
   settings,
   currentUserId,
   isHost,
@@ -52,9 +78,14 @@ export function RoomSidebar({
   onSendChat,
   onSendReaction,
   onUpdateSettings,
+  onKickUser,
+  onApproveJoin,
+  onDenyJoin,
 }: RoomSidebarProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('queue');
   const [chatText, setChatText] = useState('');
+  const [editingPasscode, setEditingPasscode] = useState(false);
+  const [passcodeDraft, setPasscodeDraft] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -70,6 +101,16 @@ export function RoomSidebar({
     onSendChat(trimmed);
     setChatText('');
   };
+
+  const handleSavePasscode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = passcodeDraft.trim().slice(0, 64);
+    onUpdateSettings({ passcode: clean || null });
+    setPasscodeDraft('');
+    setEditingPasscode(false);
+  };
+
+  const pendingCount = isHost ? pendingRequests.length : 0;
 
   return (
     <aside className="w-full lg:w-[336px] shrink-0 h-full flex flex-col bg-[#0D0E12] border-t lg:border-t-0 lg:border-l border-white/[0.08] overflow-hidden">
@@ -104,7 +145,7 @@ export function RoomSidebar({
           <button
             type="button"
             onClick={() => setActiveTab('listeners')}
-            className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`relative inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               activeTab === 'listeners'
                 ? 'bg-[#222631] text-white'
                 : 'text-[#9CA3AF] hover:text-white'
@@ -113,6 +154,14 @@ export function RoomSidebar({
             <Users className="w-3.5 h-3.5" />
             <span>People</span>
             <span className="font-mono tabular-nums text-[11px] opacity-70">{users.length}</span>
+            {pendingCount > 0 && (
+              <span
+                title={`${pendingCount} waiting to join`}
+                className="ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-[#F97316] text-[#0B0C0F]"
+              >
+                +{pendingCount}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -308,41 +357,243 @@ export function RoomSidebar({
         </div>
       )}
 
-      {/* People & Host Lock */}
+      {/* People, Knock-to-Join Lobby & Host Protection Controls */}
       {activeTab === 'listeners' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
+          {/* Pending Join Requests (Host Only) */}
+          {isHost && pendingRequests.length > 0 && (
+            <div className="p-3 border-b border-white/[0.08] bg-[#14171F] space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[#FB923C]">
+                <span>Waiting for Approval ({pendingRequests.length})</span>
+              </div>
+              <div className="space-y-1.5">
+                {pendingRequests.map((req) => (
+                  <div
+                    key={req.requestId}
+                    className="flex items-center gap-2 p-2 rounded-md bg-[#0B0C10] border border-white/[0.08]"
+                  >
+                    <div className="w-7 h-7 rounded-full overflow-hidden flex items-center justify-center text-[10px] font-semibold text-[#0B0C0F] bg-[#38BDF8] shrink-0">
+                      {req.avatarUrl ? (
+                        <img
+                          src={req.avatarUrl}
+                          alt={req.userName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        getInitials(req.userName)
+                      )}
+                    </div>
+                    <p className="text-xs font-medium text-white truncate flex-1">{req.userName}</p>
+                    <button
+                      type="button"
+                      onClick={() => onApproveJoin(req.requestId)}
+                      title="Allow listener into room"
+                      aria-label={`Allow ${req.userName}`}
+                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-[#34D399]/20 text-[#34D399] hover:bg-[#34D399] hover:text-[#0B0C0F] transition-colors"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDenyJoin(req.requestId, false)}
+                      title="Decline request"
+                      aria-label={`Decline ${req.userName}`}
+                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-white/[0.06] text-[#9CA3AF] hover:text-white transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDenyJoin(req.requestId, true)}
+                      title="Decline and ban"
+                      aria-label={`Ban ${req.userName}`}
+                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-[#EF4444]/15 text-[#F87171] hover:bg-[#EF4444] hover:text-white transition-colors"
+                    >
+                      <Ban className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Admitted Listeners */}
           <div className="divide-y divide-white/[0.05] flex-1">
-            {users.map((u) => (
-              <div key={u.id} className="flex items-center gap-2.5 px-3.5 py-2.5">
-                <div
-                  className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center text-[11px] font-semibold text-[#0B0C0F] shrink-0"
-                  style={{ backgroundColor: u.accentColor }}
-                >
-                  {u.avatarUrl ? (
-                    <img src={u.avatarUrl} alt={u.name} className="w-full h-full object-cover" />
-                  ) : (
-                    getInitials(u.name)
+            {users.map((u) => {
+              const canModerate = isHost && !u.isHost && u.id !== currentUserId;
+              return (
+                <div key={u.id} className="group flex items-center gap-2.5 px-3.5 py-2.5">
+                  <div
+                    className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center text-[11px] font-semibold text-[#0B0C0F] shrink-0"
+                    style={{ backgroundColor: u.accentColor }}
+                  >
+                    {u.avatarUrl ? (
+                      <img src={u.avatarUrl} alt={u.name} className="w-full h-full object-cover" />
+                    ) : (
+                      getInitials(u.name)
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-[13px] font-medium text-white truncate">
+                        {u.name}
+                        {u.id === currentUserId ? ' (You)' : ''}
+                      </p>
+                      {u.isHost && <Crown className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-[#9CA3AF]">
+                      {u.isHost ? 'Host' : 'Listener'}
+                      {u.spotifyConnected ? ' · Spotify PKCE' : ''}
+                    </p>
+                  </div>
+
+                  {canModerate && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onKickUser(u.id, false)}
+                        title={`Remove ${u.name} from room`}
+                        aria-label={`Remove ${u.name}`}
+                        className="w-7 h-7 inline-flex items-center justify-center rounded text-[#9CA3AF] hover:text-white hover:bg-white/[0.08] transition-colors"
+                      >
+                        <UserX className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onKickUser(u.id, true)}
+                        title={`Ban ${u.name} from rejoining`}
+                        aria-label={`Ban ${u.name}`}
+                        className="w-7 h-7 inline-flex items-center justify-center rounded text-[#9CA3AF] hover:text-[#F87171] hover:bg-[#EF4444]/15 transition-colors"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-[13px] font-medium text-white truncate">
-                      {u.name}
-                      {u.id === currentUserId ? ' (You)' : ''}
-                    </p>
-                    {u.isHost && <Crown className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />}
-                  </div>
-                  <p className="text-[11px] text-[#9CA3AF]">
-                    {u.isHost ? 'Host' : 'Listener'}
-                    {u.spotifyConnected ? ' · Spotify PKCE' : ''}
-                  </p>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
+          {/* Host Room Protection Controls */}
           {isHost && (
-            <div className="p-3 border-t border-white/[0.07] bg-[#0B0C10]">
+            <div className="p-3 border-t border-white/[0.07] bg-[#0B0C10] space-y-1.5">
+              <div className="flex items-center gap-1.5 px-1 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[#9CA3AF]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
+                <span>Room Protection</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ isLocked: !settings.isLocked })}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.08] rounded-md transition-colors"
+              >
+                <span className="flex items-center gap-2 text-[#E5E7EB] font-medium">
+                  {settings.isLocked ? (
+                    <DoorClosed className="w-3.5 h-3.5 text-[#F87171]" />
+                  ) : (
+                    <DoorOpen className="w-3.5 h-3.5 text-[#34D399]" />
+                  )}
+                  <span>Room door</span>
+                </span>
+                <span
+                  className={`whitespace-nowrap font-medium ${
+                    settings.isLocked ? 'text-[#F87171]' : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  {settings.isLocked ? 'Locked' : 'Open'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ requireApproval: !settings.requireApproval })}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.08] rounded-md transition-colors"
+              >
+                <span className="flex items-center gap-2 text-[#E5E7EB] font-medium">
+                  <UserCheck
+                    className={`w-3.5 h-3.5 ${
+                      settings.requireApproval ? 'text-[#FB923C]' : 'text-[#9CA3AF]'
+                    }`}
+                  />
+                  <span>Host approval</span>
+                </span>
+                <span className="text-[#9CA3AF] whitespace-nowrap">
+                  {settings.requireApproval ? 'Knock-to-Join' : 'Off'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setEditingPasscode((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.08] rounded-md transition-colors"
+              >
+                <span className="flex items-center gap-2 text-[#E5E7EB] font-medium">
+                  <KeyRound
+                    className={`w-3.5 h-3.5 ${
+                      settings.hasPasscode ? 'text-[#34D399]' : 'text-[#9CA3AF]'
+                    }`}
+                  />
+                  <span>Room passcode</span>
+                </span>
+                <span
+                  className={`whitespace-nowrap ${
+                    settings.hasPasscode ? 'text-[#34D399]' : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  {settings.hasPasscode ? 'Protected' : 'None'}
+                </span>
+              </button>
+
+              {editingPasscode && (
+                <form
+                  onSubmit={handleSavePasscode}
+                  className="p-2 rounded-md bg-[#14161C] border border-white/[0.1] space-y-2"
+                >
+                  <input
+                    type="password"
+                    maxLength={64}
+                    autoComplete="new-password"
+                    value={passcodeDraft}
+                    onChange={(e) => setPasscodeDraft(e.target.value)}
+                    placeholder={
+                      settings.hasPasscode ? 'New passcode (blank to clear)' : 'Set passcode...'
+                    }
+                    className="w-full px-2.5 py-1.5 text-xs text-white placeholder-[#6B7280] bg-[#0B0C10] border border-white/[0.1] rounded focus:outline-none focus:border-[#F97316]"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    {settings.hasPasscode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateSettings({ passcode: null });
+                          setPasscodeDraft('');
+                          setEditingPasscode(false);
+                        }}
+                        className="px-2 py-1 text-[11px] text-[#F87171] hover:bg-white/[0.05] rounded"
+                      >
+                        Remove
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPasscodeDraft('');
+                        setEditingPasscode(false);
+                      }}
+                      className="px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-white rounded"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-[#F97316] hover:bg-[#FB923C] text-[#0B0C0F] rounded"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </form>
+              )}
+
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ hostOnlyControls: !settings.hostOnlyControls })}

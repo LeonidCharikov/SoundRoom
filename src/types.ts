@@ -73,6 +73,17 @@ export interface RoomSettings {
   name: string;
   isPublic: boolean;
   hostOnlyControls: boolean;
+  isLocked: boolean;
+  hasPasscode: boolean;
+  requireApproval: boolean;
+}
+
+export interface PendingJoinRequest {
+  requestId: string;
+  userId: string;
+  userName: string;
+  avatarUrl?: string | null;
+  requestedAtMs: number;
 }
 
 export interface RoomState {
@@ -97,6 +108,9 @@ export interface PublicRoomSummary {
   artworkUrl: string | null;
   hasLiveStream: boolean;
   liveStreamerName: string | null;
+  hasPasscode?: boolean;
+  isLocked?: boolean;
+  requireApproval?: boolean;
 }
 
 export interface ResolvedMediaDraft {
@@ -145,6 +159,8 @@ export type ClientWsMessage =
       userName: string;
       avatarUrl?: string | null;
       spotifyConnected: boolean;
+      passcode?: string;
+      hostToken?: string;
     }
   | {
       type: 'user:update';
@@ -183,6 +199,23 @@ export type ClientWsMessage =
       hostOnlyControls?: boolean;
       name?: string;
       isPublic?: boolean;
+      isLocked?: boolean;
+      requireApproval?: boolean;
+      passcode?: string | null;
+    }
+  | {
+      type: 'room:kick';
+      targetUserId: string;
+      ban?: boolean;
+    }
+  | {
+      type: 'room:approve_join';
+      requestId: string;
+    }
+  | {
+      type: 'room:deny_join';
+      requestId: string;
+      ban?: boolean;
     }
   | {
       type: 'chat:send';
@@ -227,6 +260,38 @@ export type ServerWsMessage =
   | {
       type: 'room:state';
       state: RoomState;
+    }
+  | {
+      type: 'room:host_token';
+      roomCode: string;
+      hostToken: string;
+    }
+  | {
+      type: 'room:auth_required';
+      roomCode: string;
+      reason: 'passcode' | 'invalid_passcode' | 'rate_limited';
+      message: string;
+    }
+  | {
+      type: 'room:waiting_approval';
+      roomCode: string;
+      message: string;
+    }
+  | {
+      type: 'room:rejected';
+      roomCode: string;
+      reason: 'locked' | 'denied' | 'banned' | 'full' | 'not_found';
+      message: string;
+    }
+  | {
+      type: 'room:kicked';
+      roomCode: string;
+      banned: boolean;
+      message: string;
+    }
+  | {
+      type: 'room:pending_requests';
+      requests: PendingJoinRequest[];
     }
   | {
       type: 'room:users';

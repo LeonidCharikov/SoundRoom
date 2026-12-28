@@ -53,6 +53,58 @@ async function fetchJsonDirect<T>(
   }
 }
 
+async function readSpotifyErrorDetail(resp: Response): Promise<string> {
+  try {
+    const text = await resp.text();
+    if (!text) return '';
+    try {
+      const parsed = JSON.parse(text) as { error?: { message?: string } | string };
+      if (typeof parsed.error === 'string') return parsed.error;
+      if (parsed.error && typeof parsed.error.message === 'string') return parsed.error.message;
+    } catch {
+      // Plain text error body (Spotify frequently sends plain text for 403 dashboard restrictions)
+    }
+    return text.trim().slice(0, 220);
+  } catch {
+    return '';
+  }
+}
+
+async function fetchSpotifyJson<T>(url: string, spotifyToken: string): Promise<T> {
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${spotifyToken}`,
+        Accept: 'application/json',
+      },
+    });
+  } catch {
+    throw new Error('Network error while contacting Spotify Web API.');
+  }
+
+  if (resp.ok) {
+    return (await resp.json()) as T;
+  }
+
+  const detail = await readSpotifyErrorDetail(resp);
+  if (resp.status === 401) {
+    throw new Error(
+      'Spotify session expired or missing permissions (401). Disconnect and reconnect Spotify in the sidebar.',
+    );
+  }
+  if (resp.status === 403) {
+    const reason = detail ? ` (${detail})` : '';
+    throw new Error(
+      `Spotify API blocked this request (403)${reason}. Check Spotify Developer Dashboard: enable Web API, add your Spotify email under User Management, and note Spotify requires Premium on the Developer App owner account.`,
+    );
+  }
+  if (resp.status === 429) {
+    throw new Error('Spotify rate limit reached (429). Wait a few seconds and try again.');
+  }
+  throw new Error(`Spotify API error (${resp.status})${detail ? `: ${detail}` : '.'}`);
+}
+
 function cleanText(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback;
   const trimmed = value.trim();
@@ -488,9 +540,9 @@ export async function searchCatalog(
       return searchAppleDirect(query);
     }
     if (!spotifyToken) throw new Error('Connect Spotify via PKCE to search Spotify.');
-    const data = await fetchJsonDirect<{ tracks?: { items?: RawSpotifyTrack[] } }>(
+    const data = await fetchSpotifyJson<{ tracks?: { items?: RawSpotifyTrack[] } }>(
       `https://api.spotify.com/v1/search?q=${encodeURIComponent(query.trim())}&type=track&limit=10`,
-      { Authorization: `Bearer ${spotifyToken}` },
+      spotifyToken,
     );
     return (data?.tracks?.items ?? [])
       .map((item) => mapSpotifyTrack(item))
@@ -516,25 +568,30 @@ export async function fetchSpotifyPlaylists(
   spotifyToken: string,
 ): Promise<SpotifyPlaylistSummary[]> {
   if (isP2pHostMode()) {
-    const data = await fetchJsonDirect<{
+    const data = await fetchSpotifyJson<{
       items?: Array<{
         id?: string;
         name?: string;
         owner?: { display_name?: string };
         tracks?: { total?: number };
+        items?: { total?: number };
         images?: Array<{ url?: string }>;
       }>;
-    }>('https://api.spotify.com/v1/me/playlists?limit=30', {
-      Authorization: `Bearer ${spotifyToken}`,
-    });
+    }>('https://api.spotify.com/v1/me/playlists?limit=30', spotifyToken);
     const out: SpotifyPlaylistSummary[] = [];
     for (const item of data?.items ?? []) {
       if (!item.id || !SPOTIFY_ID_RE.test(item.id) || !item.name) continue;
+      const total =
+        typeof item.items?.total === 'number'
+          ? item.items.total
+          : typeof item.tracks?.total === 'number'
+            ? item.tracks.total
+            : 0;
       out.push({
         id: item.id,
         name: cleanText(item.name, 'Untitled Playlist'),
         owner: cleanText(item.owner?.display_name, 'Spotify'),
-        trackCount: typeof item.tracks?.total === 'number' ? item.tracks.total : 0,
+        trackCount: total,
         artworkUrl: safeHttpsUrl(item.images?.[0]?.url),
       });
     }
@@ -553,12 +610,11 @@ export async function fetchSpotifyLikedTracks(
   spotifyToken: string,
 ): Promise<ResolvedMediaDraft[]> {
   if (isP2pHostMode()) {
-    const data = await fetchJsonDirect<{ items?: Array<{ track?: RawSpotifyTrack | null }> }>(
-      'https://api.spotify.com/v1/me/tracks?limit=30',
-      { Authorization: `Bearer ${spotifyToken}` },
-    );
+    const data = await fetchSpotifyJson<{
+      items?: Array<{ track?: RawSpotifyTrack | null; item?: RawSpotifyTrack | null }>;
+    }>('https://api.spotify.com/v1/me/tracks?limit=30', spotifyToken);
     return (data?.items ?? [])
-      .map((entry) => mapSpotifyTrack(entry.track))
+      .map((entry) => mapSpotifyTrack(entry.track ?? entry.item))
       .filter((t): t is ResolvedMediaDraft => t !== null);
   }
 
@@ -575,12 +631,28 @@ export async function fetchSpotifyPlaylistTracks(
   spotifyToken: string,
 ): Promise<ResolvedMediaDraft[]> {
   if (isP2pHostMode()) {
-    const data = await fetchJsonDirect<{ items?: Array<{ track?: RawSpotifyTrack | null }> }>(
-      `https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/tracks?limit=40`,
-      { Authorization: `Bearer ${spotifyToken}` },
-    );
+    type PlaylistItemsResp = {
+      items?: Array<{ item?: RawSpotifyTrack | null; track?: RawSpotifyTrack | null }>;
+    };
+    let data: PlaylistItemsResp;
+    try {
+      // Spotify 2026 Web API replaced /playlists/{id}/tracks with /playlists/{id}/items
+      data = await fetchSpotifyJson<PlaylistItemsResp>(
+        `https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/items?limit=40`,
+        spotifyToken,
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('(404)')) {
+        data = await fetchSpotifyJson<PlaylistItemsResp>(
+          `https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/tracks?limit=40`,
+          spotifyToken,
+        );
+      } else {
+        throw err;
+      }
+    }
     return (data?.items ?? [])
-      .map((entry) => mapSpotifyTrack(entry.track))
+      .map((entry) => mapSpotifyTrack(entry.item ?? entry.track))
       .filter((t): t is ResolvedMediaDraft => t !== null);
   }
 

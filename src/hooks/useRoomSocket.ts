@@ -7,6 +7,7 @@ import {
 } from '../services/p2pRoomTransport';
 import type {
   ClientWsMessage,
+  PendingJoinRequest,
   ResolvedMediaDraft,
   RoomReaction,
   RoomState,
@@ -14,6 +15,22 @@ import type {
 } from '../types';
 
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+
+export type JoinGateState =
+  | {
+      kind: 'passcode';
+      reason: 'passcode' | 'invalid_passcode' | 'rate_limited';
+      message: string;
+    }
+  | {
+      kind: 'waiting';
+      message: string;
+    }
+  | {
+      kind: 'rejected';
+      reason: string;
+      message: string;
+    };
 
 export type WebRtcIncomingSignal =
   | { type: 'webrtc:peer_join'; fromUserId: string; fromUserName: string }
@@ -26,11 +43,30 @@ interface UseRoomSocketOptions {
   roomName?: string;
   isPublic?: boolean;
   p2pRole?: 'host' | 'join';
+  initialPasscode?: string | null;
+  initialRequireApproval?: boolean;
+  initialHostToken?: string;
   userId: string;
   userName: string;
   userAvatar: string | null;
   spotifyConnected: boolean;
   serverBaseUrl?: string;
+}
+
+function getStoredHostToken(roomCode: string): string | undefined {
+  try {
+    return window.sessionStorage.getItem(`soundroom_host_token_${roomCode}`) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveStoredHostToken(roomCode: string, token: string): void {
+  try {
+    window.sessionStorage.setItem(`soundroom_host_token_${roomCode}`, token);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function useRoomSocket(options: UseRoomSocketOptions) {
@@ -39,6 +75,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     roomName,
     isPublic,
     p2pRole = 'join',
+    initialPasscode,
+    initialRequireApproval,
+    initialHostToken,
     userId,
     userName,
     userAvatar,
@@ -51,12 +90,18 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [reactions, setReactions] = useState<RoomReaction[]>([]);
   const [socketError, setSocketError] = useState<string | null>(null);
+  const [pendingRequests, setPendingRequests] = useState<PendingJoinRequest[]>([]);
+  const [joinGate, setJoinGate] = useState<JoinGateState | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const p2pRef = useRef<P2pTransportHandle | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
   const attemptRef = useRef(0);
+  const blockedRef = useRef(false);
+  const passcodeRef = useRef<string | undefined>(initialPasscode ?? undefined);
+  const hostTokenRef = useRef<string | undefined>(initialHostToken);
+
   const latestProfileRef = useRef({
     userId,
     userName,
@@ -64,6 +109,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     spotifyConnected,
     roomName,
     isPublic,
+    initialPasscode,
+    initialRequireApproval,
+    initialHostToken,
   });
   const signalListenersRef = useRef<Set<(signal: WebRtcIncomingSignal) => void>>(new Set());
 
@@ -74,6 +122,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     spotifyConnected,
     roomName,
     isPublic,
+    initialPasscode,
+    initialRequireApproval,
+    initialHostToken,
   };
 
   const sendMessage = useCallback((payload: ClientWsMessage) => {
@@ -102,10 +153,27 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       setRoomState(null);
       setConnectionState('disconnected');
       setSocketError(null);
+      setPendingRequests([]);
+      setJoinGate(null);
+      blockedRef.current = false;
+      passcodeRef.current = undefined;
+      hostTokenRef.current = undefined;
       return;
     }
 
     let cancelled = false;
+    blockedRef.current = false;
+    setJoinGate(null);
+    setPendingRequests([]);
+    setRoomState(null);
+
+    passcodeRef.current = latestProfileRef.current.initialPasscode ?? undefined;
+    const resolvedHostToken =
+      latestProfileRef.current.initialHostToken ?? getStoredHostToken(roomCode);
+    hostTokenRef.current = resolvedHostToken;
+    if (resolvedHostToken) {
+      saveStoredHostToken(roomCode, resolvedHostToken);
+    }
 
     const cleanupTimers = () => {
       if (reconnectTimerRef.current !== null) {
@@ -129,7 +197,60 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         return;
       }
 
+      if (msg.type === 'room:host_token') {
+        hostTokenRef.current = msg.hostToken;
+        saveStoredHostToken(msg.roomCode, msg.hostToken);
+        return;
+      }
+
+      if (msg.type === 'room:auth_required') {
+        setRoomState(null);
+        setJoinGate({
+          kind: 'passcode',
+          reason: msg.reason,
+          message: msg.message,
+        });
+        return;
+      }
+
+      if (msg.type === 'room:waiting_approval') {
+        setRoomState(null);
+        setJoinGate({
+          kind: 'waiting',
+          message: msg.message,
+        });
+        return;
+      }
+
+      if (msg.type === 'room:rejected') {
+        blockedRef.current = true;
+        setRoomState(null);
+        setJoinGate({
+          kind: 'rejected',
+          reason: msg.reason,
+          message: msg.message,
+        });
+        return;
+      }
+
+      if (msg.type === 'room:kicked') {
+        blockedRef.current = true;
+        setRoomState(null);
+        setJoinGate({
+          kind: 'rejected',
+          reason: msg.banned ? 'banned' : 'kicked',
+          message: msg.message,
+        });
+        return;
+      }
+
+      if (msg.type === 'room:pending_requests') {
+        setPendingRequests(msg.requests);
+        return;
+      }
+
       if (msg.type === 'room:state') {
+        setJoinGate(null);
         setClockOffsetMs(msg.state.serverTimeMs - Date.now());
         setRoomState(msg.state);
         return;
@@ -268,6 +389,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
             userName: currentProfile.userName,
             avatarUrl: currentProfile.userAvatar,
             spotifyConnected: currentProfile.spotifyConnected,
+            passcode: passcodeRef.current,
           });
           p2pRef.current?.send({
             type: 'sync:ping',
@@ -297,7 +419,12 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         p2pRole === 'host'
           ? createP2pHostRoom(
               roomCode,
-              { name: profile.roomName, isPublic: profile.isPublic },
+              {
+                name: profile.roomName,
+                isPublic: profile.isPublic,
+                passcode: profile.initialPasscode ?? null,
+                requireApproval: profile.initialRequireApproval ?? false,
+              },
               callbacks,
             )
           : joinP2pHostedRoom(roomCode, callbacks);
@@ -316,7 +443,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
 
     // Relay Server / Web WebSocket mode
     const connect = () => {
-      if (cancelled) return;
+      if (cancelled || blockedRef.current) return;
       cleanupTimers();
       setConnectionState(attemptRef.current === 0 ? 'connecting' : 'reconnecting');
 
@@ -343,6 +470,8 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
             userName: profile.userName,
             avatarUrl: profile.userAvatar,
             spotifyConnected: profile.spotifyConnected,
+            passcode: passcodeRef.current,
+            hostToken: hostTokenRef.current,
           } satisfies ClientWsMessage),
         );
 
@@ -377,7 +506,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
 
       ws.onclose = () => {
         cleanupTimers();
-        if (cancelled) return;
+        if (cancelled || blockedRef.current) {
+          setConnectionState('disconnected');
+          return;
+        }
         attemptRef.current += 1;
         setConnectionState('reconnecting');
         const delayMs = Math.min(8000, 1000 * Math.pow(1.6, attemptRef.current - 1));
@@ -402,14 +534,36 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   }, [roomCode, p2pRole, serverBaseUrl]);
 
   useEffect(() => {
-    if (connectionState !== 'connected') return;
+    if (connectionState !== 'connected' || !roomState) return;
     sendMessage({
       type: 'user:update',
       userName,
       avatarUrl: userAvatar,
       spotifyConnected,
     });
-  }, [connectionState, sendMessage, spotifyConnected, userAvatar, userName]);
+  }, [connectionState, roomState !== null, sendMessage, spotifyConnected, userAvatar, userName]);
+
+  const submitPasscode = useCallback(
+    (passcode: string) => {
+      if (!roomCode) return;
+      const clean = passcode.trim().slice(0, 64);
+      passcodeRef.current = clean;
+      const profile = latestProfileRef.current;
+      sendMessage({
+        type: 'room:join',
+        roomCode,
+        roomName: profile.roomName,
+        isPublic: profile.isPublic,
+        userId: profile.userId,
+        userName: profile.userName,
+        avatarUrl: profile.userAvatar,
+        spotifyConnected: profile.spotifyConnected,
+        passcode: clean,
+        hostToken: hostTokenRef.current,
+      });
+    },
+    [roomCode, sendMessage],
+  );
 
   const addTrack = useCallback(
     (track: ResolvedMediaDraft, playImmediately = false) => {
@@ -451,8 +605,36 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   );
 
   const updateSettings = useCallback(
-    (patch: { hostOnlyControls?: boolean; name?: string; isPublic?: boolean }) => {
+    (patch: {
+      hostOnlyControls?: boolean;
+      name?: string;
+      isPublic?: boolean;
+      isLocked?: boolean;
+      requireApproval?: boolean;
+      passcode?: string | null;
+    }) => {
       sendMessage({ type: 'room:settings', ...patch });
+    },
+    [sendMessage],
+  );
+
+  const kickUser = useCallback(
+    (targetUserId: string, ban = false) => {
+      sendMessage({ type: 'room:kick', targetUserId, ban });
+    },
+    [sendMessage],
+  );
+
+  const approveJoin = useCallback(
+    (requestId: string) => {
+      sendMessage({ type: 'room:approve_join', requestId });
+    },
+    [sendMessage],
+  );
+
+  const denyJoin = useCallback(
+    (requestId: string, ban = false) => {
+      sendMessage({ type: 'room:deny_join', requestId, ban });
     },
     [sendMessage],
   );
@@ -477,8 +659,11 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     clockOffsetMs,
     reactions,
     socketError,
+    pendingRequests,
+    joinGate,
     sendRawSignal: sendMessage,
     subscribeWebRtcSignal,
+    submitPasscode,
     addTrack,
     removeTrack,
     selectTrack,
@@ -486,6 +671,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     prevTrack,
     updatePlayback,
     updateSettings,
+    kickUser,
+    approveJoin,
+    denyJoin,
     sendChat,
     sendReaction,
   };

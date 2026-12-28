@@ -240,7 +240,7 @@ export function SettingsModal({
                 ) : updaterState.status === 'up-to-date' ? (
                   <p className="text-[#34D399]">You’re on the latest version</p>
                 ) : updaterState.status === 'error' ? (
-                  <p className="text-[#F87171] truncate">{updaterState.error || 'Update check failed'}</p>
+                  <p className="text-[#F87171] break-words">{updaterState.error || 'Update check failed'}</p>
                 ) : (
                   <p className="text-[#9CA3AF]">
                     {updaterState.isDesktop

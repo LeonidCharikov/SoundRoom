@@ -43,6 +43,82 @@ async function fetchJsonWithTimeout<T>(url: string, headers?: Record<string, str
   }
 }
 
+export class SpotifyApiError extends Error {
+  public readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'SpotifyApiError';
+    this.status = status;
+  }
+}
+
+async function fetchSpotifyApiJson<T>(url: string, accessToken: string): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: controller.signal,
+    });
+    if (resp.ok) {
+      return (await resp.json()) as T;
+    }
+
+    let detail = '';
+    try {
+      const text = await resp.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { error?: { message?: string } | string };
+          if (typeof parsed.error === 'string') detail = parsed.error;
+          else if (parsed.error && typeof parsed.error.message === 'string') {
+            detail = parsed.error.message;
+          } else {
+            detail = text.trim().slice(0, 220);
+          }
+        } catch {
+          detail = text.trim().slice(0, 220);
+        }
+      }
+    } catch {
+      // Ignore error body read failure
+    }
+
+    if (resp.status === 401) {
+      throw new SpotifyApiError(
+        401,
+        'Spotify session expired or missing permissions (401). Disconnect and reconnect Spotify in the sidebar.',
+      );
+    }
+    if (resp.status === 403) {
+      const reason = detail ? ` (${detail})` : '';
+      throw new SpotifyApiError(
+        403,
+        `Spotify API blocked this request (403)${reason}. Check Spotify Developer Dashboard: enable Web API, add your Spotify email under User Management, and note Spotify requires Premium on the Developer App owner account.`,
+      );
+    }
+    if (resp.status === 429) {
+      throw new SpotifyApiError(
+        429,
+        'Spotify rate limit reached (429). Wait a few seconds and try again.',
+      );
+    }
+    throw new SpotifyApiError(
+      resp.status,
+      `Spotify API error (${resp.status})${detail ? `: ${detail}` : '.'}`,
+    );
+  } catch (err) {
+    if (err instanceof SpotifyApiError) throw err;
+    throw new SpotifyApiError(502, 'Network error while contacting Spotify Web API.');
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function extractYouTubeVideoId(parsed: URL): { videoId: string; isMusic: boolean } | null {
   const host = parsed.hostname.toLowerCase();
   const isMusic = host === 'music.youtube.com';
@@ -425,7 +501,7 @@ export async function searchSpotifyCatalog(
   const trimmed = query.trim().slice(0, 120);
   if (!trimmed) return [];
 
-  const data = await fetchJsonWithTimeout<{
+  const data = await fetchSpotifyApiJson<{
     tracks?: {
       items?: Array<{
         id?: string;
@@ -438,9 +514,7 @@ export async function searchSpotifyCatalog(
     };
   }>(
     `https://api.spotify.com/v1/search?q=${encodeURIComponent(trimmed)}&type=track&limit=10`,
-    {
-      Authorization: `Bearer ${accessToken}`,
-    },
+    accessToken,
   );
 
   const items = data?.tracks?.items ?? [];
@@ -629,41 +703,44 @@ function mapSpotifyTrack(item: RawSpotifyTrack | null | undefined): ResolvedMedi
 }
 
 export async function getSpotifyLikedTracks(accessToken: string): Promise<ResolvedMediaDraft[]> {
-  const data = await fetchJsonWithTimeout<{
-    items?: Array<{ track?: RawSpotifyTrack | null }>;
-  }>('https://api.spotify.com/v1/me/tracks?limit=30', {
-    Authorization: `Bearer ${accessToken}`,
-  });
+  const data = await fetchSpotifyApiJson<{
+    items?: Array<{ track?: RawSpotifyTrack | null; item?: RawSpotifyTrack | null }>;
+  }>('https://api.spotify.com/v1/me/tracks?limit=30', accessToken);
 
   const drafts: ResolvedMediaDraft[] = [];
   for (const entry of data?.items ?? []) {
-    const mapped = mapSpotifyTrack(entry.track);
+    const mapped = mapSpotifyTrack(entry.track ?? entry.item);
     if (mapped) drafts.push(mapped);
   }
   return drafts;
 }
 
 export async function getSpotifyPlaylists(accessToken: string): Promise<SpotifyPlaylistSummary[]> {
-  const data = await fetchJsonWithTimeout<{
+  const data = await fetchSpotifyApiJson<{
     items?: Array<{
       id?: string;
       name?: string;
       owner?: { display_name?: string };
       tracks?: { total?: number };
+      items?: { total?: number };
       images?: Array<{ url?: string }>;
     }>;
-  }>('https://api.spotify.com/v1/me/playlists?limit=30', {
-    Authorization: `Bearer ${accessToken}`,
-  });
+  }>('https://api.spotify.com/v1/me/playlists?limit=30', accessToken);
 
   const playlists: SpotifyPlaylistSummary[] = [];
   for (const item of data?.items ?? []) {
     if (!item.id || !SPOTIFY_ID_RE.test(item.id) || !item.name) continue;
+    const total =
+      typeof item.items?.total === 'number'
+        ? item.items.total
+        : typeof item.tracks?.total === 'number'
+          ? item.tracks.total
+          : 0;
     playlists.push({
       id: item.id,
       name: cleanTitle(item.name, 'Untitled Playlist'),
       owner: cleanTitle(item.owner?.display_name, 'Spotify'),
-      trackCount: typeof item.tracks?.total === 'number' ? item.tracks.total : 0,
+      trackCount: total,
       artworkUrl: safeHttpsImageUrl(item.images?.[0]?.url),
     });
   }
@@ -676,15 +753,29 @@ export async function getSpotifyPlaylistTracks(
 ): Promise<ResolvedMediaDraft[]> {
   if (!SPOTIFY_ID_RE.test(playlistId)) return [];
 
-  const data = await fetchJsonWithTimeout<{
-    items?: Array<{ track?: RawSpotifyTrack | null }>;
-  }>(`https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/tracks?limit=40`, {
-    Authorization: `Bearer ${accessToken}`,
-  });
+  type PlaylistItemsResp = {
+    items?: Array<{ item?: RawSpotifyTrack | null; track?: RawSpotifyTrack | null }>;
+  };
+  let data: PlaylistItemsResp;
+  try {
+    data = await fetchSpotifyApiJson<PlaylistItemsResp>(
+      `https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/items?limit=40`,
+      accessToken,
+    );
+  } catch (err) {
+    if (err instanceof SpotifyApiError && err.status === 404) {
+      data = await fetchSpotifyApiJson<PlaylistItemsResp>(
+        `https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/tracks?limit=40`,
+        accessToken,
+      );
+    } else {
+      throw err;
+    }
+  }
 
   const drafts: ResolvedMediaDraft[] = [];
   for (const entry of data?.items ?? []) {
-    const mapped = mapSpotifyTrack(entry.track);
+    const mapped = mapSpotifyTrack(entry.item ?? entry.track);
     if (mapped) drafts.push(mapped);
   }
   return drafts;

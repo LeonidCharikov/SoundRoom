@@ -606,7 +606,7 @@ export function AddMediaBar({
                   <Loader2 className="w-4 h-4 animate-spin text-[#F97316]" />
                   <span>Loading your Spotify library...</span>
                 </div>
-              ) : selectedPlaylist ? (
+              ) : libraryError ? null : selectedPlaylist ? (
                 playlistTracks.length > 0 ? (
                   renderTrackList(playlistTracks)
                 ) : (

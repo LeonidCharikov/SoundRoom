@@ -191,7 +191,20 @@ export function useSpotifyAuth() {
       const resp = await fetch('https://api.spotify.com/v1/me', {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        if (resp.status === 403) {
+          let detail = '';
+          try {
+            detail = (await resp.text()).trim().slice(0, 180);
+          } catch {
+            // Ignore body parse failure
+          }
+          setError(
+            `Signed in, but Spotify Web API returned 403${detail ? ` (${detail})` : ''}. In Spotify Developer Dashboard, ensure Web API is enabled, your email is added under User Management, and the app owner has Spotify Premium.`,
+          );
+        }
+        return;
+      }
       const profile = (await resp.json()) as {
         display_name?: string;
         product?: string;
@@ -200,6 +213,7 @@ export function useSpotifyAuth() {
       const nextProduct = profile.product ?? null;
       setDisplayName(nextName);
       setProduct(nextProduct);
+      setError(null);
       if (tokenRef.current) {
         tokenRef.current = {
           ...tokenRef.current,
