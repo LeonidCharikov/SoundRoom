@@ -3,17 +3,18 @@ import {
   AppWindow,
   ExternalLink,
   Loader2,
-  Maximize2,
-  Minimize2,
   MonitorUp,
   Square,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   MINI_PLAYER_SERVICES,
   closeEmbeddedWebPlayer,
   hideEmbeddedWebPlayer,
   openEmbeddedWebPlayer,
+  setEmbeddedWebPlayerZoom,
   supportsNativeMiniPlayer,
   updateEmbeddedWebPlayerBounds,
   type MiniPlayerServiceId,
@@ -33,13 +34,22 @@ interface EmbeddedWebPlayerStageProps {
   onClose: () => void;
 }
 
+function computeRecommendedZoom(viewportHeight: number): number {
+  // Spotify Web enforces ~600px min-height before clipping its bottom playback bar.
+  // On smaller displays or high Windows DPI scaling, gently scale down so controls stay visible.
+  if (viewportHeight >= 640 || viewportHeight <= 0) return 1;
+  const ratio = viewportHeight / 640;
+  const stepped = Math.floor(ratio * 20) / 20;
+  return Math.max(0.7, Math.min(1, stepped));
+}
+
 export function EmbeddedWebPlayerStage({
   serviceId,
   inRoom,
   canControl,
   isBroadcasting,
   obscured,
-  fullHeight = false,
+  fullHeight = true,
   onSelectService,
   onPopOut,
   onStartDesktopStream,
@@ -51,7 +61,10 @@ export function EmbeddedWebPlayerStage({
   const openedRef = useRef(false);
   const obscuredRef = useRef(obscured);
   obscuredRef.current = obscured;
-  const [tallStage, setTallStage] = useState(false);
+  const manualZoomRef = useRef(false);
+  const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const [loading, setLoading] = useState(isNative);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,11 +75,15 @@ export function EmbeddedWebPlayerStage({
     const el = viewportRef.current;
     if (!el) return null;
     const rect = el.getBoundingClientRect();
+    const x = Math.max(0, Math.round(rect.left));
+    const y = Math.max(0, Math.round(rect.top));
+    const maxW = Math.max(0, Math.round(window.innerWidth - x));
+    const maxH = Math.max(0, Math.round(window.innerHeight - y));
     return {
-      x: Math.max(0, Math.round(rect.left)),
-      y: Math.max(0, Math.round(rect.top)),
-      width: Math.max(0, Math.round(rect.width)),
-      height: Math.max(0, Math.round(rect.height)),
+      x,
+      y,
+      width: Math.max(0, Math.min(Math.round(rect.width), maxW)),
+      height: Math.max(0, Math.min(Math.round(rect.height), maxH)),
     };
   }, []);
 
@@ -84,9 +101,17 @@ export function EmbeddedWebPlayerStage({
         return;
       }
 
+      const initialZoom = manualZoomRef.current
+        ? zoomRef.current
+        : computeRecommendedZoom(bounds.height);
+      if (!cancelled && initialZoom !== zoomRef.current) {
+        setZoom(initialZoom);
+      }
+
       try {
         await openEmbeddedWebPlayer(serviceId, bounds);
         openedRef.current = true;
+        await setEmbeddedWebPlayerZoom(initialZoom);
         if (obscuredRef.current && !cancelled) {
           await hideEmbeddedWebPlayer();
         }
@@ -111,6 +136,12 @@ export function EmbeddedWebPlayerStage({
     };
   }, [isNative, serviceId, readBounds]);
 
+  // Apply zoom changes to the native child webview
+  useEffect(() => {
+    if (!isNative || !openedRef.current) return;
+    void setEmbeddedWebPlayerZoom(zoom);
+  }, [isNative, zoom]);
+
   // Keep native child webview pinned to viewport container across resizes, scrolls & modal visibility
   useEffect(() => {
     if (!isNative) return;
@@ -127,6 +158,12 @@ export function EmbeddedWebPlayerStage({
         const bounds = readBounds();
         if (!bounds) return;
         const visible = bounds.width >= 40 && bounds.height >= 40;
+        if (!manualZoomRef.current && visible) {
+          const autoZoom = computeRecommendedZoom(bounds.height);
+          if (autoZoom !== zoomRef.current) {
+            setZoom(autoZoom);
+          }
+        }
         if (openedRef.current) {
           void updateEmbeddedWebPlayerBounds(bounds, visible);
         }
@@ -151,7 +188,7 @@ export function EmbeddedWebPlayerStage({
       window.removeEventListener('resize', syncBounds);
       window.removeEventListener('scroll', syncBounds, true);
     };
-  }, [isNative, obscured, tallStage, fullHeight, readBounds]);
+  }, [isNative, obscured, fullHeight, readBounds]);
 
   // Close the native child webview cleanly on unmount
   useEffect(() => {
@@ -161,6 +198,19 @@ export function EmbeddedWebPlayerStage({
       void closeEmbeddedWebPlayer();
     };
   }, [isNative]);
+
+  const handleStepZoom = (delta: number) => {
+    manualZoomRef.current = true;
+    setZoom((prev) => {
+      const next = Math.round((prev + delta) * 100) / 100;
+      return Math.max(0.6, Math.min(1.25, next));
+    });
+  };
+
+  const handleResetZoom = () => {
+    manualZoomRef.current = true;
+    setZoom(1);
+  };
 
   return (
     <section
@@ -220,25 +270,37 @@ export function EmbeddedWebPlayerStage({
             ) : null
           )}
 
-          {!fullHeight && (
-            <button
-              type="button"
-              onClick={() => setTallStage((prev) => !prev)}
-              title={tallStage ? 'Use compact height' : 'Expand player height'}
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap"
-            >
-              {tallStage ? (
-                <>
-                  <Minimize2 className="w-3 h-3" />
-                  <span>Compact</span>
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="w-3 h-3" />
-                  <span>Expand</span>
-                </>
-              )}
-            </button>
+          {isNative && (
+            <div className="inline-flex items-center rounded-md border border-[var(--sr-border)] bg-[var(--sr-bg-control)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => handleStepZoom(-0.1)}
+                disabled={zoom <= 0.6}
+                title="Zoom out player (shows full play bar on compact screens)"
+                aria-label="Zoom out player"
+                className="px-1.5 py-1 text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control-hover)] transition-colors disabled:opacity-40"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                title="Reset zoom to 100%"
+                className="px-1.5 py-1 text-[11px] font-mono tabular-nums text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] transition-colors"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStepZoom(0.1)}
+                disabled={zoom >= 1.25}
+                title="Zoom in player"
+                aria-label="Zoom in player"
+                className="px-1.5 py-1 text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control-hover)] transition-colors disabled:opacity-40"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
           )}
 
           {isNative && (
@@ -256,24 +318,20 @@ export function EmbeddedWebPlayerStage({
           <button
             type="button"
             onClick={onClose}
-            title={inRoom ? 'Close web player and return to deck' : 'Close web player'}
+            title={inRoom ? 'Close web player and return to search & deck' : 'Close web player'}
             className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] rounded-md transition-colors whitespace-nowrap"
           >
             <X className="w-3.5 h-3.5" />
-            <span>Close</span>
+            <span>{inRoom ? 'Back to Deck' : 'Close'}</span>
           </button>
         </div>
       </div>
 
-      {/* Native Embedded Webview Viewport Slot */}
+      {/* Native Embedded Webview Viewport Slot — fills entire available workspace height */}
       <div
         ref={viewportRef}
         className={`relative w-full bg-[var(--sr-bg-inset)] flex items-center justify-center ${
-          fullHeight
-            ? 'flex-1 min-h-[420px]'
-            : tallStage
-              ? 'h-[520px]'
-              : 'h-[360px]'
+          fullHeight ? 'flex-1 min-h-0' : 'h-[620px]'
         }`}
       >
         {isNative ? (

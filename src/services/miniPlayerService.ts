@@ -172,6 +172,12 @@ export async function hideEmbeddedWebPlayer(): Promise<void> {
   await invoke('hide_embedded_web_player');
 }
 
+export async function setEmbeddedWebPlayerZoom(zoom: number): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('set_embedded_web_player_zoom', { zoom });
+}
+
 export async function closeEmbeddedWebPlayer(): Promise<void> {
   const invoke = getTauriInvoke();
   if (!invoke) return;

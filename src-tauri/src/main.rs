@@ -469,6 +469,19 @@ async fn hide_embedded_web_player(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn set_embedded_web_player_zoom(app: AppHandle, zoom: f64) -> Result<(), String> {
+    if let Some(webview) = app.get_webview(EMBEDDED_WEB_PLAYER_LABEL) {
+        let clamped = if zoom.is_finite() {
+            zoom.clamp(0.5, 1.5)
+        } else {
+            1.0
+        };
+        let _ = webview.set_zoom(clamped);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn close_embedded_web_player(app: AppHandle) -> Result<(), String> {
     if let Some(webview) = app.get_webview(EMBEDDED_WEB_PLAYER_LABEL) {
         let _ = webview.close();
@@ -570,6 +583,7 @@ fn main() {
             open_embedded_web_player,
             update_embedded_web_player_bounds,
             hide_embedded_web_player,
+            set_embedded_web_player_zoom,
             close_embedded_web_player,
             open_mini_web_player,
             set_mini_web_player_always_on_top,

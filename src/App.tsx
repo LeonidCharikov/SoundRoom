@@ -469,6 +469,9 @@ export default function App() {
 
   const hasLiveStream = Boolean(roomState?.liveStream);
   const showingLiveStage = hasLiveStream && stageView !== 'queue';
+  const showingEmbeddedInRoom = Boolean(
+    embeddedWebPlayer && (!showingLiveStage || webrtc.isBroadcasting),
+  );
   const isOverlayObscuringWebview = Boolean(
     createModalOpen ||
       spotifyModalOpen ||
@@ -882,8 +885,12 @@ export default function App() {
           </div>
         ) : (
           <div className="flex-1 min-w-0 h-full flex flex-col lg:flex-row overflow-hidden bg-[var(--sr-bg-workspace)]">
-            {/* Search-First Center Workspace: Compact Stage Top + Full-Height Search/Radio Below */}
-            <main className="flex-1 min-w-0 min-h-0 flex flex-col gap-3 p-4 overflow-y-auto lg:overflow-hidden">
+            {/* Search-First Center Workspace OR Full-Height Embedded Web Player */}
+            <main
+              className={`flex-1 min-w-0 min-h-0 flex flex-col gap-3 p-4 ${
+                showingEmbeddedInRoom ? 'overflow-hidden' : 'overflow-y-auto lg:overflow-hidden'
+              }`}
+            >
               {/* Compact Room Header & Live Broadcast Controls */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -994,82 +1001,87 @@ export default function App() {
                 </div>
               )}
 
-              {/* Compact Collapsible Now Playing Banner OR Embedded In-App Web Player */}
-              <div className="shrink-0">
-                {embeddedWebPlayer && (!showingLiveStage || webrtc.isBroadcasting) ? (
-                  <EmbeddedWebPlayerStage
-                    serviceId={embeddedWebPlayer}
-                    inRoom={true}
+              {showingEmbeddedInRoom && embeddedWebPlayer ? (
+                <EmbeddedWebPlayerStage
+                  serviceId={embeddedWebPlayer}
+                  inRoom={true}
+                  canControl={canControl}
+                  isBroadcasting={webrtc.isBroadcasting}
+                  obscured={isOverlayObscuringWebview}
+                  fullHeight={true}
+                  onSelectService={setEmbeddedWebPlayer}
+                  onPopOut={(id) => void handlePopOutWebPlayer(id)}
+                  onStartDesktopStream={() => void webrtc.startBroadcast('display_audio')}
+                  onStopBroadcast={webrtc.stopBroadcast}
+                  onClose={() => setEmbeddedWebPlayer(null)}
+                />
+              ) : (
+                <>
+                  {/* Compact Collapsible Now Playing Banner */}
+                  <div className="shrink-0">
+                    {showingLiveStage && roomState?.liveStream ? (
+                      <WebRtcLiveStage
+                        liveStream={roomState.liveStream}
+                        isBroadcasting={webrtc.isBroadcasting}
+                        localStream={webrtc.localStream}
+                        remoteStream={webrtc.remoteStream}
+                        connectedListenerCount={webrtc.connectedListenerCount}
+                        peerStatus={webrtc.peerStatus}
+                        volume={volume}
+                        muted={muted}
+                        reactions={reactions}
+                        onStopBroadcast={webrtc.stopBroadcast}
+                        onReconnect={webrtc.reconnectStream}
+                      />
+                    ) : (
+                      <HybridStagePlayer
+                        track={currentTrack}
+                        playback={
+                          roomState?.playback ?? {
+                            currentTrackId: null,
+                            isPlaying: false,
+                            positionSec: 0,
+                            updatedAtMs: Date.now(),
+                          }
+                        }
+                        clockOffsetMs={clockOffsetMs}
+                        canControl={canControl}
+                        hostOnlyControls={Boolean(roomState?.settings.hostOnlyControls)}
+                        volume={volume}
+                        muted={muted}
+                        resyncNonce={resyncNonce}
+                        spotifyAuth={spotifyAuth.status}
+                        getSpotifyToken={spotifyAuth.getAccessToken}
+                        reactions={reactions}
+                        onProgress={handleProgress}
+                        onPlaybackChange={updatePlayback}
+                        onNext={nextTrack}
+                        onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
+                        onFocusAddTrack={() => {
+                          addMediaInputRef.current?.focus();
+                        }}
+                      />
+                    )}
+                  </div>
+
+                  {/* Search-First Workspace filling the remaining viewport */}
+                  <AddMediaBar
+                    roomCode={activeRoomCode}
                     canControl={canControl}
-                    isBroadcasting={webrtc.isBroadcasting}
-                    obscured={isOverlayObscuringWebview}
-                    onSelectService={setEmbeddedWebPlayer}
-                    onPopOut={(id) => void handlePopOutWebPlayer(id)}
-                    onStartDesktopStream={() => void webrtc.startBroadcast('display_audio')}
-                    onStopBroadcast={webrtc.stopBroadcast}
-                    onClose={() => setEmbeddedWebPlayer(null)}
-                  />
-                ) : showingLiveStage && roomState?.liveStream ? (
-                  <WebRtcLiveStage
-                    liveStream={roomState.liveStream}
-                    isBroadcasting={webrtc.isBroadcasting}
-                    localStream={webrtc.localStream}
-                    remoteStream={webrtc.remoteStream}
-                    connectedListenerCount={webrtc.connectedListenerCount}
-                    peerStatus={webrtc.peerStatus}
-                    volume={volume}
-                    muted={muted}
-                    reactions={reactions}
-                    onStopBroadcast={webrtc.stopBroadcast}
-                    onReconnect={webrtc.reconnectStream}
-                  />
-                ) : (
-                  <HybridStagePlayer
-                    track={currentTrack}
-                    playback={
-                      roomState?.playback ?? {
-                        currentTrackId: null,
-                        isPlaying: false,
-                        positionSec: 0,
-                        updatedAtMs: Date.now(),
-                      }
-                    }
-                    clockOffsetMs={clockOffsetMs}
-                    canControl={canControl}
-                    hostOnlyControls={Boolean(roomState?.settings.hostOnlyControls)}
-                    volume={volume}
-                    muted={muted}
-                    resyncNonce={resyncNonce}
                     spotifyAuth={spotifyAuth.status}
                     getSpotifyToken={spotifyAuth.getAccessToken}
-                    reactions={reactions}
-                    onProgress={handleProgress}
-                    onPlaybackChange={updatePlayback}
-                    onNext={nextTrack}
+                    liveStream={roomState?.liveStream ?? null}
+                    isBroadcasting={webrtc.isBroadcasting}
+                    streamError={webrtc.streamError}
+                    inputRef={addMediaInputRef}
+                    onAddTrack={addTrack}
+                    onStartBroadcast={webrtc.startBroadcast}
+                    onStopBroadcast={webrtc.stopBroadcast}
                     onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
-                    onFocusAddTrack={() => {
-                      addMediaInputRef.current?.focus();
-                    }}
+                    onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
                   />
-                )}
-              </div>
-
-              {/* Search-First Workspace filling the remaining viewport */}
-              <AddMediaBar
-                roomCode={activeRoomCode}
-                canControl={canControl}
-                spotifyAuth={spotifyAuth.status}
-                getSpotifyToken={spotifyAuth.getAccessToken}
-                liveStream={roomState?.liveStream ?? null}
-                isBroadcasting={webrtc.isBroadcasting}
-                streamError={webrtc.streamError}
-                inputRef={addMediaInputRef}
-                onAddTrack={addTrack}
-                onStartBroadcast={webrtc.startBroadcast}
-                onStopBroadcast={webrtc.stopBroadcast}
-                onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
-                onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
-              />
+                </>
+              )}
             </main>
 
             {/* Right Docked Inspector Pane (Queue / Chat / People) */}
