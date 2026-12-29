@@ -458,6 +458,8 @@ export function RadioStationsBrowser({
                       <img
                         src={station.faviconUrl}
                         alt={station.name}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         onError={() =>
                           setFailedIcons((prev) => ({ ...prev, [station.id]: true }))

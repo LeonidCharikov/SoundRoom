@@ -174,6 +174,7 @@ export function HybridStagePlayer({
   const [radioStreamStatus, setRadioStreamStatus] = useState<'connecting' | 'playing' | 'error'>(
     'connecting',
   );
+  const [radioCatchingUp, setRadioCatchingUp] = useState(false);
 
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
@@ -183,9 +184,14 @@ export function HybridStagePlayer({
   const ytWantedVideoRef = useRef<{ trackId: string; videoId: string } | null>(null);
   const ytInstanceIdRef = useRef(0);
   const ytPauseEnforceTimerRef = useRef<number | null>(null);
+  const ytJustLoadedRef = useRef(false);
+  const ytNeedsPostLoadSnapRef = useRef(false);
+  const lastYtDriftSeekMsRef = useRef(0);
   const lastYtSampleRef = useRef<YtSample | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const radioWasPausedRef = useRef(false);
+  const lastRadioHardReconnectMsRef = useRef(0);
   const spotifyPlayerRef = useRef<SpotifySdkPlayer | null>(null);
   const remoteSyncUntilRef = useRef(0);
   const playbackRef = useRef(playback);
@@ -246,7 +252,9 @@ export function HybridStagePlayer({
       ) {
         ytLoadedVideoIdRef.current = wantedVideoId;
         ytLoadedTrackIdRef.current = wantedTrackId;
-        remoteSyncUntilRef.current = Date.now() + 1500;
+        ytJustLoadedRef.current = pb.isPlaying;
+        ytNeedsPostLoadSnapRef.current = pb.isPlaying;
+        remoteSyncUntilRef.current = Date.now() + 2600;
         lastYtSampleRef.current = {
           trackId: wantedTrackId,
           time: targetPos,
@@ -263,7 +271,7 @@ export function HybridStagePlayer({
 
       const current = player.getCurrentTime();
       const state = player.getPlayerState();
-      const seekTolerance = pb.isPlaying ? 0.85 : 0.35;
+      const seekTolerance = pb.isPlaying ? 0.55 : 0.35;
       const needsSeek = Number.isFinite(current) ? Math.abs(current - targetPos) > seekTolerance : true;
       const needsPlay =
         pb.isPlaying &&
@@ -294,7 +302,9 @@ export function HybridStagePlayer({
       };
 
       if (needsSeek) {
-        player.seekTo(targetPos, true);
+        const seekTarget = pb.isPlaying ? Math.max(0, targetPos + 0.16) : targetPos;
+        lastYtDriftSeekMsRef.current = Date.now();
+        player.seekTo(seekTarget, true);
       }
 
       if (pb.isPlaying) {
@@ -333,6 +343,9 @@ export function HybridStagePlayer({
     setArtworkFailed(false);
     setAutoplayBlocked(false);
     setRadioStreamStatus('connecting');
+    setRadioCatchingUp(false);
+    radioWasPausedRef.current = false;
+    lastRadioHardReconnectMsRef.current = 0;
     if (track?.platform === 'apple_music') {
       setAppleMode(track.audioUrl ? 'preview' : 'embed');
     }
@@ -348,6 +361,86 @@ export function HybridStagePlayer({
     track?.spotifyUri,
     spotifyPremiumReady,
   ]);
+
+  // Keep live radio locked tightly to the real-time stream edge across devices.
+  // Eliminates variable Icecast pre-roll burst delays and Wi-Fi stall drift.
+  const syncRadioToLiveEdge = useCallback((audio: HTMLAudioElement, allowHardJump: boolean) => {
+    if (audio.paused || audio.buffered.length === 0) return;
+
+    const liveEdge = audio.buffered.end(audio.buffered.length - 1);
+    const current = audio.currentTime;
+    if (!Number.isFinite(liveEdge) || !Number.isFinite(current)) return;
+
+    const lag = liveEdge - current;
+    const TARGET_LAG_SEC = 0.85;
+    const CATCHUP_TRIGGER_SEC = 1.35;
+    const HARD_JUMP_TRIGGER_SEC = 2.4;
+
+    if ((allowHardJump && lag > HARD_JUMP_TRIGGER_SEC) || lag > 5.0) {
+      const targetTime = Math.max(0, liveEdge - TARGET_LAG_SEC);
+      let jumped = false;
+      if (audio.seekable.length > 0) {
+        const seekStart = audio.seekable.start(audio.seekable.length - 1);
+        const seekEnd = audio.seekable.end(audio.seekable.length - 1);
+        if (
+          Number.isFinite(seekStart) &&
+          Number.isFinite(seekEnd) &&
+          targetTime > current + 0.5 &&
+          targetTime >= seekStart &&
+          targetTime <= seekEnd - 0.15
+        ) {
+          try {
+            audio.currentTime = targetTime;
+            jumped = true;
+          } catch {
+            // Stream forbids seeking; fall back to playbackRate catch-up or reconnect
+          }
+        }
+      }
+
+      if (jumped) {
+        audio.playbackRate = 1.0;
+        setRadioCatchingUp(false);
+        return;
+      }
+
+      // If more than 12s behind and seeking is disallowed, open a fresh live connection
+      if (lag > 12.0 && Date.now() - lastRadioHardReconnectMsRef.current > 10_000) {
+        lastRadioHardReconnectMsRef.current = Date.now();
+        audio.playbackRate = 1.0;
+        setRadioCatchingUp(false);
+        setRadioStreamStatus('connecting');
+        audio.load();
+        audio
+          .play()
+          .then(() => {
+            setAutoplayBlocked(false);
+            setRadioStreamStatus('playing');
+          })
+          .catch((err: unknown) => {
+            const name =
+              err && typeof err === 'object' && 'name' in err
+                ? String((err as { name: unknown }).name)
+                : '';
+            if (name !== 'AbortError') setAutoplayBlocked(true);
+          });
+        return;
+      }
+    }
+
+    if (lag > CATCHUP_TRIGGER_SEC) {
+      const nextRate = lag > 4.0 ? 1.12 : lag > 2.2 ? 1.08 : 1.04;
+      if (Math.abs(audio.playbackRate - nextRate) > 0.005) {
+        audio.playbackRate = nextRate;
+      }
+      setRadioCatchingUp(true);
+    } else if (lag <= TARGET_LAG_SEC + 0.2) {
+      if (audio.playbackRate !== 1.0) {
+        audio.playbackRate = 1.0;
+      }
+      setRadioCatchingUp(false);
+    }
+  }, []);
 
   // Publish live progress to the pinned DesktopPlayerDock + detect in-player YouTube seeks
   useEffect(() => {
@@ -397,12 +490,33 @@ export function HybridStagePlayer({
                   applyRemoteYouTubeSync(player, playbackRef.current);
                 }
               } else {
-                lastYtSampleRef.current = {
-                  trackId: curTrack.id,
-                  time: ytCur,
-                  atMs: now,
-                  wasPlaying: isYtPlaying,
-                };
+                // Continuous drift correction: if this device drifted > 0.65s from room clock
+                // (e.g. after buffering or clock calibration), snap cleanly back into alignment.
+                const drift = target - ytCur;
+                if (
+                  isYtPlaying &&
+                  playbackRef.current.isPlaying &&
+                  Math.abs(drift) > 0.65 &&
+                  now - lastYtDriftSeekMsRef.current > 4000
+                ) {
+                  const seekTarget = Math.max(0, target + 0.16);
+                  remoteSyncUntilRef.current = now + 1800;
+                  lastYtDriftSeekMsRef.current = now;
+                  lastYtSampleRef.current = {
+                    trackId: curTrack.id,
+                    time: seekTarget,
+                    atMs: now,
+                    wasPlaying: true,
+                  };
+                  player.seekTo(seekTarget, true);
+                } else {
+                  lastYtSampleRef.current = {
+                    trackId: curTrack.id,
+                    time: ytCur,
+                    atMs: now,
+                    wasPlaying: isYtPlaying,
+                  };
+                }
               }
             } else {
               lastYtSampleRef.current = {
@@ -419,12 +533,44 @@ export function HybridStagePlayer({
           }
         }
       } else if (audioRef.current && !Number.isNaN(audioRef.current.currentTime)) {
+        const audio = audioRef.current;
+        if (curTrack?.platform === 'radio' && playbackRef.current.isPlaying) {
+          syncRadioToLiveEdge(audio, false);
+        } else if (
+          curTrack &&
+          curTrack.platform !== 'radio' &&
+          playbackRef.current.isPlaying &&
+          !audio.paused &&
+          Date.now() >= remoteSyncUntilRef.current
+        ) {
+          const drift = target - audio.currentTime;
+          if (Math.abs(drift) > 1.2) {
+            const clamped =
+              Number.isFinite(audio.duration) && audio.duration > 0
+                ? Math.min(target, Math.max(0, audio.duration - 0.5))
+                : target;
+            try {
+              audio.currentTime = clamped;
+              audio.playbackRate = 1.0;
+              remoteSyncUntilRef.current = Date.now() + 1000;
+            } catch {
+              // Ignore seek errors while loading
+            }
+          } else if (Math.abs(drift) > 0.18) {
+            const nextRate = drift > 0 ? 1.05 : 0.95;
+            if (Math.abs(audio.playbackRate - nextRate) > 0.005) {
+              audio.playbackRate = nextRate;
+            }
+          } else if (Math.abs(drift) <= 0.08 && audio.playbackRate !== 1.0) {
+            audio.playbackRate = 1.0;
+          }
+        }
         const dur =
-          Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0
-            ? audioRef.current.duration
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
             : curTrack?.durationSec ?? 0;
-        setDisplayPos(audioRef.current.currentTime);
-        onProgressRef.current(audioRef.current.currentTime, dur);
+        setDisplayPos(audio.currentTime);
+        onProgressRef.current(audio.currentTime, dur);
         return;
       }
 
@@ -435,7 +581,7 @@ export function HybridStagePlayer({
     tick();
     const interval = window.setInterval(tick, 350);
     return () => window.clearInterval(interval);
-  }, [applyRemoteYouTubeSync, track?.id]);
+  }, [applyRemoteYouTubeSync, syncRadioToLiveEdge, track?.id]);
 
   // Destroy YouTube player cleanly on component unmount
   useEffect(() => {
@@ -446,6 +592,7 @@ export function HybridStagePlayer({
         ytPlayerRef.current.destroy();
         ytPlayerRef.current = null;
       }
+      ytContainerRef.current?.replaceChildren();
       ytReadyRef.current = false;
       ytLoadedVideoIdRef.current = null;
       ytLoadedTrackIdRef.current = null;
@@ -470,6 +617,7 @@ export function HybridStagePlayer({
         ytLoadedVideoIdRef.current = null;
         ytLoadedTrackIdRef.current = null;
       }
+      ytContainerRef.current?.replaceChildren();
       return;
     }
 
@@ -506,10 +654,12 @@ export function HybridStagePlayer({
       mountEl.className = 'w-full h-full';
       ytContainerRef.current.appendChild(mountEl);
 
-      const initialPos = Math.floor(computeTargetPositionRef.current(playbackRef.current));
+      const initialPos = Math.max(0, Math.round(computeTargetPositionRef.current(playbackRef.current)));
       ytLoadedVideoIdRef.current = wanted.videoId;
       ytLoadedTrackIdRef.current = wanted.trackId;
-      remoteSyncUntilRef.current = Date.now() + 1500;
+      ytJustLoadedRef.current = playbackRef.current.isPlaying;
+      ytNeedsPostLoadSnapRef.current = playbackRef.current.isPlaying;
+      remoteSyncUntilRef.current = Date.now() + 2600;
 
       const player = new window.YT.Player(mountEl, {
         videoId: wanted.videoId,
@@ -553,12 +703,61 @@ export function HybridStagePlayer({
               return;
             }
 
-            if (state === window.YT.PlayerState.PLAYING) {
-              setAutoplayBlocked(false);
+            if (state === window.YT.PlayerState.BUFFERING) {
+              if (playbackRef.current.isPlaying) {
+                ytNeedsPostLoadSnapRef.current = true;
+              }
+              return;
             }
 
             const cur = event.target.getCurrentTime();
             const safeCur = Number.isFinite(cur) && cur >= 0 ? cur : 0;
+
+            if (state === window.YT.PlayerState.PLAYING) {
+              setAutoplayBlocked(false);
+
+              // After initial load or a network buffering stall (not a deliberate user scrub),
+              // snap straight to the live room clock instead of staying 1–2s behind.
+              if (ytNeedsPostLoadSnapRef.current && playbackRef.current.isPlaying) {
+                const wasInitialLoad = ytJustLoadedRef.current;
+                ytJustLoadedRef.current = false;
+                ytNeedsPostLoadSnapRef.current = false;
+
+                const prevSample = lastYtSampleRef.current;
+                const isDeliberateUserSeek =
+                  !wasInitialLoad &&
+                  canControlRef.current &&
+                  Date.now() >= remoteSyncUntilRef.current &&
+                  prevSample !== null &&
+                  prevSample.trackId === (curTrack?.id ?? null) &&
+                  Math.abs(safeCur - prevSample.time) > 1.5;
+
+                if (!isDeliberateUserSeek) {
+                  const targetPos = computeTargetPositionRef.current(playbackRef.current);
+                  const drift = targetPos - safeCur;
+                  if (Math.abs(drift) > 0.45) {
+                    const seekTarget = Math.max(0, targetPos + 0.16);
+                    remoteSyncUntilRef.current = Date.now() + 1800;
+                    lastYtDriftSeekMsRef.current = Date.now();
+                    lastYtSampleRef.current = {
+                      trackId: curTrack?.id ?? null,
+                      time: seekTarget,
+                      atMs: Date.now(),
+                      wasPlaying: true,
+                    };
+                    event.target.seekTo(seekTarget, true);
+                    return;
+                  }
+                  lastYtSampleRef.current = {
+                    trackId: curTrack?.id ?? null,
+                    time: safeCur,
+                    atMs: Date.now(),
+                    wasPlaying: true,
+                  };
+                  return;
+                }
+              }
+            }
 
             if (Date.now() < remoteSyncUntilRef.current) {
               if (
@@ -627,6 +826,22 @@ export function HybridStagePlayer({
       track?.platform === 'radio' ||
       (track?.platform === 'apple_music' && appleMode === 'preview'));
 
+  // Explicitly flush HTML5 media buffers and close live radio sockets on track change / unmount
+  useEffect(() => {
+    const el = audioRef.current;
+    return () => {
+      if (!el) return;
+      try {
+        el.pause();
+        el.playbackRate = 1.0;
+        el.removeAttribute('src');
+        el.load();
+      } catch {
+        // Ignore teardown errors
+      }
+    };
+  }, [usesHtmlAudio, track?.id, safeAudioUrl]);
+
   useEffect(() => {
     const audio = audioRef.current;
     if (!usesHtmlAudio || !audio || !safeAudioUrl) return;
@@ -655,7 +870,12 @@ export function HybridStagePlayer({
     }
 
     if (playback.isPlaying) {
-      if (isRadio && audio.readyState === 0) {
+      if (isRadio && (audio.readyState === 0 || radioWasPausedRef.current)) {
+        // Reconnect to the real-time live edge instead of resuming a stale paused buffer
+        radioWasPausedRef.current = false;
+        audio.playbackRate = 1.0;
+        setRadioCatchingUp(false);
+        setRadioStreamStatus('connecting');
         audio.load();
       }
       const promise = audio.play();
@@ -663,19 +883,29 @@ export function HybridStagePlayer({
         promise
           .then(() => {
             setAutoplayBlocked(false);
-            if (isRadio) setRadioStreamStatus('playing');
+            if (isRadio) {
+              setRadioStreamStatus('playing');
+              syncRadioToLiveEdge(audio, true);
+            }
           })
           .catch((err: unknown) => {
             const name =
-              err && typeof err === 'object' && 'name' in err ? String((err as { name: unknown }).name) : '';
+              err && typeof err === 'object' && 'name' in err
+                ? String((err as { name: unknown }).name)
+                : '';
             if (name === 'AbortError') return;
             setAutoplayBlocked(true);
           });
       }
     } else {
+      if (isRadio) {
+        radioWasPausedRef.current = true;
+        audio.playbackRate = 1.0;
+        setRadioCatchingUp(false);
+      }
       audio.pause();
     }
-  }, [usesHtmlAudio, isRadio, track?.id, track?.audioUrl, playback]);
+  }, [usesHtmlAudio, isRadio, track?.id, track?.audioUrl, playback, syncRadioToLiveEdge]);
 
   // --- 3. Spotify Web Playback SDK ---
   const usesSpotifySdk =
@@ -817,13 +1047,25 @@ export function HybridStagePlayer({
 
     if (usesHtmlAudio && audioRef.current) {
       if (trackRef.current.platform === 'radio') {
+        audioRef.current.playbackRate = 1.0;
+        setRadioCatchingUp(false);
         setRadioStreamStatus('connecting');
+        radioWasPausedRef.current = false;
         audioRef.current.load();
         if (pb.isPlaying) {
           audioRef.current
             .play()
-            .then(() => setRadioStreamStatus('playing'))
-            .catch(() => setAutoplayBlocked(true));
+            .then(() => {
+              setRadioStreamStatus('playing');
+              if (audioRef.current) syncRadioToLiveEdge(audioRef.current, true);
+            })
+            .catch((err: unknown) => {
+              const name =
+                err && typeof err === 'object' && 'name' in err
+                  ? String((err as { name: unknown }).name)
+                  : '';
+              if (name !== 'AbortError') setAutoplayBlocked(true);
+            });
         } else {
           audioRef.current.pause();
         }
@@ -836,7 +1078,7 @@ export function HybridStagePlayer({
         audioRef.current.pause();
       }
     }
-  }, [clearYtPauseEnforceTimer, isYouTube, usesHtmlAudio]);
+  }, [clearYtPauseEnforceTimer, isYouTube, syncRadioToLiveEdge, usesHtmlAudio]);
 
   // Respond to Resync trigger from bottom DesktopPlayerDock
   useEffect(() => {
@@ -864,9 +1106,11 @@ export function HybridStagePlayer({
         ? 'Stream unavailable'
         : !playback.isPlaying
           ? 'Paused for room'
-          : radioStreamStatus === 'playing'
-            ? 'On Air · Live Radio'
-            : 'Tuning live stream...'
+          : radioCatchingUp
+            ? 'Syncing to live edge...'
+            : radioStreamStatus === 'playing'
+              ? 'On Air · Live synced'
+              : 'Tuning live stream...'
       : isEmbedOnlyTrack
         ? 'Local embed player'
         : playback.isPlaying
@@ -932,9 +1176,12 @@ export function HybridStagePlayer({
                 });
             }
           }}
-          onPlaying={() => {
+          onPlaying={(e) => {
             setAutoplayBlocked(false);
-            if (track.platform === 'radio') setRadioStreamStatus('playing');
+            if (track.platform === 'radio') {
+              setRadioStreamStatus('playing');
+              syncRadioToLiveEdge(e.currentTarget, true);
+            }
           }}
           onWaiting={() => {
             if (track.platform === 'radio') setRadioStreamStatus('connecting');

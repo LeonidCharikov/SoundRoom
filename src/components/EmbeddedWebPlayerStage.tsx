@@ -26,6 +26,7 @@ interface EmbeddedWebPlayerStageProps {
   canControl: boolean;
   isBroadcasting: boolean;
   obscured: boolean;
+  pickerActive?: boolean;
   fullHeight?: boolean;
   onSelectService: (serviceId: MiniPlayerServiceId) => void;
   onPopOut: (serviceId: MiniPlayerServiceId) => void;
@@ -49,6 +50,7 @@ export function EmbeddedWebPlayerStage({
   canControl,
   isBroadcasting,
   obscured,
+  pickerActive = false,
   fullHeight = true,
   onSelectService,
   onPopOut,
@@ -322,7 +324,7 @@ export function EmbeddedWebPlayerStage({
             className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] rounded-md transition-colors whitespace-nowrap"
           >
             <X className="w-3.5 h-3.5" />
-            <span>{inRoom ? 'Back to Deck' : 'Close'}</span>
+            <span>Close</span>
           </button>
         </div>
       </div>
@@ -348,8 +350,10 @@ export function EmbeddedWebPlayerStage({
               </button>
             </div>
           ) : obscured ? (
-            <p className="text-xs text-[var(--sr-text-muted)]">
-              {activeService.name} paused while dialog is open...
+            <p className="max-w-sm px-4 text-center text-xs text-[var(--sr-text-muted)] leading-relaxed">
+              {pickerActive
+                ? `Select your screen with system audio enabled to stream to the room — ${activeService.name} will return automatically.`
+                : `${activeService.name} hidden while dialog is open...`}
             </p>
           ) : (
             <div className="flex items-center gap-2 text-xs text-[var(--sr-text-muted)]">

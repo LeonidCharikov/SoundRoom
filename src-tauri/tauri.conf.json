@@ -20,7 +20,8 @@
         "minHeight": 640,
         "resizable": true,
         "decorations": false,
-        "shadow": true
+        "shadow": true,
+        "additionalBrowserArgs": "--disk-cache-size=33554432 --media-cache-size=16777216 --renderer-process-limit=3 --disable-background-networking --disable-component-update --disable-sync --js-flags=\"--max-old-space-size=384\""
       }
     ],
     "security": {

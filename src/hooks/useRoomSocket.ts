@@ -100,11 +100,14 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   const p2pRef = useRef<P2pTransportHandle | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
+  const burstPingTimersRef = useRef<number[]>([]);
   const joinRetryTimerRef = useRef<number | null>(null);
   const attemptRef = useRef(0);
   const blockedRef = useRef(false);
   const passcodeRef = useRef<string | undefined>(initialPasscode ?? undefined);
   const hostTokenRef = useRef<string | undefined>(initialHostToken);
+  const clockSamplesRef = useRef<Array<{ rtt: number; offset: number }>>([]);
+  const hasCalibratedClockRef = useRef(false);
 
   const latestProfileRef = useRef({
     userId,
@@ -168,6 +171,8 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
 
     let cancelled = false;
     blockedRef.current = false;
+    clockSamplesRef.current = [];
+    hasCalibratedClockRef.current = false;
     setJoinGate(null);
     setPendingRequests([]);
     setRoomState(null);
@@ -197,7 +202,21 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         window.clearInterval(pingTimerRef.current);
         pingTimerRef.current = null;
       }
+      for (const t of burstPingTimersRef.current) {
+        window.clearTimeout(t);
+      }
+      burstPingTimersRef.current = [];
       clearJoinRetryTimer();
+    };
+
+    const scheduleClockCalibrationBurst = (sendPing: () => void) => {
+      sendPing();
+      for (const delay of [400, 1000, 2200]) {
+        const timerId = window.setTimeout(() => {
+          if (!cancelled) sendPing();
+        }, delay);
+        burstPingTimersRef.current.push(timerId);
+      }
     };
 
     let p2pFallbackStarted = false;
@@ -253,10 +272,13 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
           setSocketError(null);
 
           sendP2pJoinHandshake();
-          p2pRef.current?.send({
-            type: 'sync:ping',
-            clientTimeMs: Date.now(),
-          });
+          const sendP2pPing = () => {
+            p2pRef.current?.send({
+              type: 'sync:ping',
+              clientTimeMs: Date.now(),
+            });
+          };
+          scheduleClockCalibrationBurst(sendP2pPing);
 
           // Retry room:join handshake briefly if the host DataChannel missed the initial frame
           if (role === 'join') {
@@ -281,12 +303,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
             }, 1500);
           }
 
-          pingTimerRef.current = window.setInterval(() => {
-            p2pRef.current?.send({
-              type: 'sync:ping',
-              clientTimeMs: Date.now(),
-            });
-          }, 15_000);
+          pingTimerRef.current = window.setInterval(sendP2pPing, 10_000);
         },
         onMessage: handleServerMessage,
         onStatus: (status: string) => {
@@ -337,8 +354,15 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       if (msg.type === 'sync:pong') {
         const now = Date.now();
         const rtt = Math.max(0, now - msg.clientTimeMs);
-        const estimatedServerNow = msg.serverTimeMs + rtt / 2;
-        setClockOffsetMs(estimatedServerNow - now);
+        // Ignore abnormally stalled packets (> 3s RTT) once we already have a good sample
+        if (rtt > 3000 && hasCalibratedClockRef.current) return;
+        const sampleOffset = msg.serverTimeMs + rtt / 2 - now;
+        const samples = [...clockSamplesRef.current.slice(-5), { rtt, offset: sampleOffset }];
+        clockSamplesRef.current = samples;
+        // NTP-style lowest-RTT filter picks the least congested packet for tightest clock lock
+        const best = samples.reduce((min, cur) => (cur.rtt < min.rtt ? cur : min), samples[0]);
+        hasCalibratedClockRef.current = true;
+        setClockOffsetMs(best.offset);
         return;
       }
 
@@ -425,7 +449,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         sawExplicitGate = false;
         setConnectionDetail(null);
         setJoinGate(null);
-        setClockOffsetMs(msg.state.serverTimeMs - Date.now());
+        if (!hasCalibratedClockRef.current) {
+          setClockOffsetMs(msg.state.serverTimeMs - Date.now());
+        }
         setRoomState(msg.state);
         return;
       }
@@ -444,7 +470,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'queue:updated') {
-        setClockOffsetMs(msg.serverTimeMs - Date.now());
+        if (!hasCalibratedClockRef.current) {
+          setClockOffsetMs(msg.serverTimeMs - Date.now());
+        }
         setRoomState((prev) =>
           prev
             ? {
@@ -459,7 +487,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'playback:sync') {
-        setClockOffsetMs(msg.serverTimeMs - Date.now());
+        if (!hasCalibratedClockRef.current) {
+          setClockOffsetMs(msg.serverTimeMs - Date.now());
+        }
         setRoomState((prev) =>
           prev
             ? {
@@ -589,14 +619,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
           } satisfies ClientWsMessage),
         );
 
-        ws.send(
-          JSON.stringify({
-            type: 'sync:ping',
-            clientTimeMs: Date.now(),
-          } satisfies ClientWsMessage),
-        );
-
-        pingTimerRef.current = window.setInterval(() => {
+        const sendWsPing = () => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
               JSON.stringify({
@@ -605,7 +628,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
               } satisfies ClientWsMessage),
             );
           }
-        }, 15_000);
+        };
+        scheduleClockCalibrationBurst(sendWsPing);
+        pingTimerRef.current = window.setInterval(sendWsPing, 10_000);
       };
 
       ws.onmessage = (event) => {

@@ -484,6 +484,9 @@ async fn set_embedded_web_player_zoom(app: AppHandle, zoom: f64) -> Result<(), S
 #[tauri::command]
 async fn close_embedded_web_player(app: AppHandle) -> Result<(), String> {
     if let Some(webview) = app.get_webview(EMBEDDED_WEB_PLAYER_LABEL) {
+        if let Ok(blank) = Url::parse("about:blank") {
+            let _ = webview.navigate(blank);
+        }
         let _ = webview.close();
     }
     Ok(())

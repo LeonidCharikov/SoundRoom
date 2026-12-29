@@ -55,7 +55,11 @@ import {
   needsDesktopServerSetup,
 } from './lib/serverConfig';
 import { applyTheme, getSavedTheme, type AppThemeId } from './lib/themeService';
-import { openMiniWebPlayer, type MiniPlayerServiceId } from './services/miniPlayerService';
+import {
+  hideEmbeddedWebPlayer,
+  openMiniWebPlayer,
+  type MiniPlayerServiceId,
+} from './services/miniPlayerService';
 import { updaterService, type UpdaterState } from './services/updaterService';
 import {
   closeWindow,
@@ -106,6 +110,7 @@ export default function App() {
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [stageView, setStageView] = useState<'auto' | 'live' | 'queue'>('auto');
   const [embeddedWebPlayer, setEmbeddedWebPlayer] = useState<MiniPlayerServiceId | null>(null);
+  const [broadcastPickerOpen, setBroadcastPickerOpen] = useState(false);
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [theme, setTheme] = useState<AppThemeId>(() => getSavedTheme());
   const [updaterState, setUpdaterState] = useState<UpdaterState>(() => updaterService.getState());
@@ -369,6 +374,23 @@ export default function App() {
     }
   }, []);
 
+  const handleStartBroadcast = useCallback(
+    async (mode: 'display_audio' | 'audio_input') => {
+      setBroadcastPickerOpen(true);
+      if (embeddedWebPlayer) {
+        // Hide the native child webview immediately (without breaking user-gesture activation)
+        // so WebView2's screen/system-audio picker is never covered behind Spotify or Apple Music.
+        void hideEmbeddedWebPlayer();
+      }
+      try {
+        await webrtc.startBroadcast(mode);
+      } finally {
+        setBroadcastPickerOpen(false);
+      }
+    },
+    [embeddedWebPlayer, webrtc],
+  );
+
   const handleCopyInvite = useCallback(async () => {
     if (!activeRoomCode) return;
     const textToCopy = isP2pHostMode()
@@ -473,7 +495,8 @@ export default function App() {
     embeddedWebPlayer && (!showingLiveStage || webrtc.isBroadcasting),
   );
   const isOverlayObscuringWebview = Boolean(
-    createModalOpen ||
+    broadcastPickerOpen ||
+      createModalOpen ||
       spotifyModalOpen ||
       miniPlayerModalOpen ||
       updatesModalOpen ||
@@ -972,7 +995,7 @@ export default function App() {
                       <button
                         type="button"
                         disabled={!canControl}
-                        onClick={() => webrtc.startBroadcast('display_audio')}
+                        onClick={() => void handleStartBroadcast('display_audio')}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border-strong)] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
                       >
                         <MonitorUp className="w-3.5 h-3.5 text-[var(--sr-accent-text)]" />
@@ -981,7 +1004,7 @@ export default function App() {
                       <button
                         type="button"
                         disabled={!canControl}
-                        onClick={() => webrtc.startBroadcast('audio_input')}
+                        onClick={() => void handleStartBroadcast('audio_input')}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
                       >
                         <Mic className="w-3.5 h-3.5" />
@@ -1008,10 +1031,11 @@ export default function App() {
                   canControl={canControl}
                   isBroadcasting={webrtc.isBroadcasting}
                   obscured={isOverlayObscuringWebview}
+                  pickerActive={broadcastPickerOpen}
                   fullHeight={true}
                   onSelectService={setEmbeddedWebPlayer}
                   onPopOut={(id) => void handlePopOutWebPlayer(id)}
-                  onStartDesktopStream={() => void webrtc.startBroadcast('display_audio')}
+                  onStartDesktopStream={() => void handleStartBroadcast('display_audio')}
                   onStopBroadcast={webrtc.stopBroadcast}
                   onClose={() => setEmbeddedWebPlayer(null)}
                 />
@@ -1075,7 +1099,7 @@ export default function App() {
                     streamError={webrtc.streamError}
                     inputRef={addMediaInputRef}
                     onAddTrack={addTrack}
-                    onStartBroadcast={webrtc.startBroadcast}
+                    onStartBroadcast={(mode) => void handleStartBroadcast(mode)}
                     onStopBroadcast={webrtc.stopBroadcast}
                     onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
                     onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
@@ -1211,7 +1235,7 @@ export default function App() {
         onClose={() => setMiniPlayerModalOpen(false)}
         onOpenEmbedded={handleOpenEmbeddedWebPlayer}
         onCloseEmbedded={() => setEmbeddedWebPlayer(null)}
-        onStartDesktopStream={() => void webrtc.startBroadcast('display_audio')}
+        onStartDesktopStream={() => void handleStartBroadcast('display_audio')}
       />
 
       <OfflineIndicator />
