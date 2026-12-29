@@ -1,0 +1,261 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AppWindow, ExternalLink, MonitorUp, Pin, PinOff, X } from 'lucide-react';
+import {
+  MINI_PLAYER_SERVICES,
+  closeMiniWebPlayer,
+  listOpenMiniWebPlayers,
+  openMiniWebPlayer,
+  setMiniWebPlayerAlwaysOnTop,
+  supportsNativeMiniPlayer,
+  type MiniPlayerServiceId,
+} from '../services/miniPlayerService';
+
+interface MiniWebPlayerModalProps {
+  open: boolean;
+  inRoom: boolean;
+  canControl: boolean;
+  onClose: () => void;
+  onStartDesktopStream?: () => void;
+}
+
+export function MiniWebPlayerModal({
+  open,
+  inRoom,
+  canControl,
+  onClose,
+  onStartDesktopStream,
+}: MiniWebPlayerModalProps) {
+  const isNative = supportsNativeMiniPlayer();
+  const [openPlayers, setOpenPlayers] = useState<MiniPlayerServiceId[]>([]);
+  const [alwaysOnTop, setAlwaysOnTop] = useState(true);
+  const [busyId, setBusyId] = useState<MiniPlayerServiceId | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refreshOpenPlayers = useCallback(async () => {
+    if (!isNative) return;
+    const active = await listOpenMiniWebPlayers();
+    setOpenPlayers(active);
+  }, [isNative]);
+
+  useEffect(() => {
+    if (!open || !isNative) return;
+    setError(null);
+    void refreshOpenPlayers();
+  }, [open, isNative, refreshOpenPlayers]);
+
+  if (!open) return null;
+
+  const handleOpenService = async (serviceId: MiniPlayerServiceId) => {
+    setError(null);
+    setBusyId(serviceId);
+    try {
+      await openMiniWebPlayer(serviceId, alwaysOnTop);
+      await refreshOpenPlayers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open Mini Web Player window.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCloseService = async (serviceId: MiniPlayerServiceId) => {
+    setError(null);
+    setBusyId(serviceId);
+    try {
+      await closeMiniWebPlayer(serviceId);
+      await refreshOpenPlayers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not close Mini Web Player window.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleTogglePin = async () => {
+    const nextPinned = !alwaysOnTop;
+    setAlwaysOnTop(nextPinned);
+    if (!isNative || openPlayers.length === 0) return;
+    try {
+      await Promise.all(
+        openPlayers.map((id) => setMiniWebPlayerAlwaysOnTop(id, nextPinned)),
+      );
+    } catch {
+      // Ignore if a window was closed externally
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="mini-web-player-title"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl bg-[#13151B] border border-white/[0.1] rounded-xl shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-white/[0.08]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AppWindow className="w-4 h-4 text-[#F97316] shrink-0" />
+            <h2 id="mini-web-player-title" className="text-base font-semibold text-white truncate">
+              Mini Web Players
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {isNative && (
+              <button
+                type="button"
+                onClick={() => void handleTogglePin()}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                  alwaysOnTop
+                    ? 'bg-[#F97316]/15 text-[#FB923C] border-[#F97316]/40'
+                    : 'bg-[#0B0C0F] text-[#9CA3AF] hover:text-white border-white/[0.09]'
+                }`}
+              >
+                {alwaysOnTop ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
+                <span>{alwaysOnTop ? 'Always on top: On' : 'Always on top: Off'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Mini Web Players"
+              className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-white hover:bg-white/[0.06] transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
+          <p className="text-xs text-[#9CA3AF] leading-relaxed">
+            Open Apple Music, Spotify, YouTube Music, SoundCloud, TIDAL, or Deezer in a clean,
+            compact window with your own saved login session—no developer keys or hidden scraping.
+            {isNative
+              ? ' Each window runs isolated from Soundroom’s internal permissions.'
+              : ' In the web preview, services open in a dedicated browser tab; use the desktop app for pinned floating mini windows.'}
+          </p>
+
+          {error && (
+            <p role="alert" className="text-xs text-[#F87171]">
+              {error}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {MINI_PLAYER_SERVICES.map((service) => {
+              const isOpen = openPlayers.includes(service.id);
+              const isBusy = busyId === service.id;
+
+              return (
+                <div
+                  key={service.id}
+                  className="flex flex-col justify-between gap-3 p-3.5 rounded-lg bg-[#0B0C0F] border border-white/[0.08]"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          style={{ backgroundColor: service.accent }}
+                          aria-hidden="true"
+                        />
+                        <h3 className="text-sm font-semibold text-white truncate">
+                          {service.name}
+                        </h3>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#6B7280] truncate">
+                        {service.domain}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#9CA3AF] leading-relaxed">{service.description}</p>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                    {isNative ? (
+                      <>
+                        <span className="text-[11px] text-[#9CA3AF]">
+                          {isOpen ? 'Window open' : 'Ready to launch'}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {isOpen && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleCloseService(service.id)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D24] hover:bg-[#232730] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                            >
+                              Close
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleOpenService(service.id)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
+                              service.id === 'apple_music' || isOpen
+                                ? 'text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C]'
+                                : 'text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.08]'
+                            }`}
+                          >
+                            <AppWindow className="w-3.5 h-3.5" />
+                            <span>{isOpen ? 'Focus Window' : 'Open Mini Window'}</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[11px] text-[#6B7280]">Web browser mode</span>
+                        <a
+                          href={service.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <span>Open Player</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {inRoom && onStartDesktopStream && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[#161922] border border-white/[0.08]">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-white">
+                  Want everyone in the room to hear your Mini Web Player?
+                </p>
+                <p className="text-[11px] text-[#9CA3AF]">
+                  Start a Live WebRTC desktop audio stream so friends hear full tracks with zero
+                  extra accounts.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!canControl}
+                onClick={() => {
+                  onClose();
+                  onStartDesktopStream();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+              >
+                <MonitorUp className="w-3.5 h-3.5" />
+                <span>Stream Desktop Audio</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -4,7 +4,8 @@ export type MediaPlatform =
   | 'spotify'
   | 'apple_music'
   | 'soundcloud'
-  | 'local_audio';
+  | 'local_audio'
+  | 'radio';
 
 export type SyncCapability = 'full_sync' | 'sdk_or_embed' | 'preview_and_embed' | 'embed_sync';
 

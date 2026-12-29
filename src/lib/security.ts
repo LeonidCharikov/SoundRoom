@@ -7,6 +7,7 @@ export const ALLOWED_PLATFORMS = new Set<MediaPlatform>([
   'apple_music',
   'soundcloud',
   'local_audio',
+  'radio',
 ]);
 
 export const ALLOWED_SYNC_CAPABILITIES = new Set<SyncCapability>([
@@ -29,6 +30,39 @@ export const ALLOWED_REACTIONS = new Set<string>(['🔥', '🎵', '❤️', '�
 const SAFE_LOCAL_AUDIO_RE = /^\/api\/audio\/[a-f0-9]{24}$/;
 const SAFE_SPOTIFY_URI_RE = /^spotify:(track|album|playlist|episode):[a-zA-Z0-9]{22}$/;
 const utf8Encoder = new TextEncoder();
+
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  // IPv4 private / loopback / link-local / CGNAT ranges
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  // IPv6 unique local (fc00::/7) and link-local (fe80::/10)
+  if (/^(fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(host)) {
+    return true;
+  }
+  return false;
+}
 
 export function isSafeHttpsUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -60,7 +94,7 @@ export function isSafeEmbedUrl(value: unknown): string | null {
   }
 }
 
-export function isSafeAudioUrl(value: unknown): string | null {
+export function isSafeAudioUrl(value: unknown, platform?: MediaPlatform): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 2048) return null;
@@ -69,7 +103,12 @@ export function isSafeAudioUrl(value: unknown): string | null {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return null;
     if (parsed.username || parsed.password) return null;
-    if (!parsed.hostname.toLowerCase().endsWith('.mzstatic.com')) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (isPrivateOrLoopbackHost(host)) return null;
+    if (platform === 'radio') {
+      return parsed.toString();
+    }
+    if (!host.endsWith('.mzstatic.com')) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -116,6 +155,11 @@ export function sanitizeTrackDraft(raw: unknown): ResolvedMediaDraft | null {
       ? draft.syncCapability
       : 'embed_sync';
 
+  const audioUrl = isSafeAudioUrl(draft.audioUrl, draft.platform);
+  if (draft.platform === 'radio' && !audioUrl) {
+    return null;
+  }
+
   return {
     platform: draft.platform,
     title: draft.title.trim().slice(0, 160),
@@ -131,13 +175,15 @@ export function sanitizeTrackDraft(raw: unknown): ResolvedMediaDraft | null {
       typeof draft.spotifyUri === 'string' && SAFE_SPOTIFY_URI_RE.test(draft.spotifyUri)
         ? draft.spotifyUri
         : null,
-    audioUrl: isSafeAudioUrl(draft.audioUrl),
+    audioUrl,
     durationSec:
-      typeof draft.durationSec === 'number' &&
-      Number.isFinite(draft.durationSec) &&
-      draft.durationSec > 0
-        ? Math.min(86_400, Math.round(draft.durationSec))
-        : null,
+      draft.platform === 'radio'
+        ? null
+        : typeof draft.durationSec === 'number' &&
+            Number.isFinite(draft.durationSec) &&
+            draft.durationSec > 0
+          ? Math.min(86_400, Math.round(draft.durationSec))
+          : null,
     syncCapability,
   };
 }

@@ -26,6 +26,7 @@ import { OfflineIndicator } from './components/DesktopInstallButton';
 import { DesktopPlayerDock } from './components/DesktopPlayerDock';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { HybridStagePlayer } from './components/HybridStagePlayer';
+import { MiniWebPlayerModal } from './components/MiniWebPlayerModal';
 import { PlatformGuide, type GuideTopicId } from './components/PlatformGuide';
 import { RoomSidebar } from './components/RoomSidebar';
 import { ServerSettingsModal } from './components/ServerSettingsModal';
@@ -90,6 +91,7 @@ export default function App() {
   const [loadingRooms, setLoadingRooms] = useState(true);
 
   const [spotifyModalOpen, setSpotifyModalOpen] = useState(false);
+  const [miniPlayerModalOpen, setMiniPlayerModalOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [updatesModalOpen, setUpdatesModalOpen] = useState(false);
   const [serverModalOpen, setServerModalOpen] = useState(false);
@@ -599,6 +601,7 @@ export default function App() {
             onEnterRoom={handleEnterRoom}
             onRejoinLastRoom={handleRejoinLastRoom}
             onOpenCreateModal={() => setCreateModalOpen(true)}
+            onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
             onOpenSpotifyModal={() => setSpotifyModalOpen(true)}
             onOpenUpdatesModal={() => setUpdatesModalOpen(true)}
             onOpenServerModal={() => setServerModalOpen(true)}
@@ -631,6 +634,10 @@ export default function App() {
                 onOpenCreateModal={() => {
                   setMobileNavOpen(false);
                   setCreateModalOpen(true);
+                }}
+                onOpenMiniPlayers={() => {
+                  setMobileNavOpen(false);
+                  setMiniPlayerModalOpen(true);
                 }}
                 onOpenSpotifyModal={() => {
                   setMobileNavOpen(false);
@@ -682,6 +689,7 @@ export default function App() {
               onRejoinLastRoom={handleRejoinLastRoom}
               onClearLastRoom={handleClearLastRoom}
               onOpenCreateModal={() => setCreateModalOpen(true)}
+              onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
               onOpenSpotifyModal={() => setSpotifyModalOpen(true)}
               onOpenGuide={handleOpenGuide}
             />
@@ -988,6 +996,7 @@ export default function App() {
                 onStartBroadcast={webrtc.startBroadcast}
                 onStopBroadcast={webrtc.stopBroadcast}
                 onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
+                onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
                 onOpenGuide={handleOpenGuide}
               />
             </main>
@@ -1106,6 +1115,14 @@ export default function App() {
         onChangeUserName={handleChangeUserName}
         onChangeUserAvatar={handleChangeUserAvatar}
         onOpenUpdatesModal={() => setUpdatesModalOpen(true)}
+      />
+
+      <MiniWebPlayerModal
+        open={miniPlayerModalOpen}
+        inRoom={Boolean(activeRoomCode && !joinGate && roomState)}
+        canControl={canControl}
+        onClose={() => setMiniPlayerModalOpen(false)}
+        onStartDesktopStream={() => void webrtc.startBroadcast('display_audio')}
       />
 
       <OfflineIndicator />

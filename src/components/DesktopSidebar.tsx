@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AppWindow,
   BookOpen,
   Compass,
   Disc3,
@@ -32,6 +33,7 @@ interface DesktopSidebarProps {
   onEnterRoom: (roomCode: string) => void;
   onRejoinLastRoom: () => void;
   onOpenCreateModal: () => void;
+  onOpenMiniPlayers: () => void;
   onOpenSpotifyModal: () => void;
   onOpenUpdatesModal: () => void;
   onOpenServerModal: () => void;
@@ -55,6 +57,7 @@ export function DesktopSidebar({
   onEnterRoom,
   onRejoinLastRoom,
   onOpenCreateModal,
+  onOpenMiniPlayers,
   onOpenSpotifyModal,
   onOpenUpdatesModal,
   onOpenServerModal,
@@ -98,6 +101,15 @@ export function DesktopSidebar({
         >
           <BookOpen className="w-4 h-4 shrink-0" />
           <span className="truncate">Platform Guide</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenMiniPlayers}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium text-[#D1D5DB] hover:text-white hover:bg-white/[0.04] rounded-md transition-colors"
+        >
+          <AppWindow className="w-4 h-4 shrink-0 text-[#FB923C]" />
+          <span className="truncate">Mini Web Players</span>
         </button>
 
         <button

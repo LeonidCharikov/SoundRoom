@@ -193,16 +193,16 @@ export function DesktopPlayerDock({
 
             <div className="w-full flex items-center gap-2.5">
               <span className="font-mono text-[11px] tabular-nums text-[#6B7280] w-10 text-right shrink-0">
-                {formatDuration(effectivePos)}
+                {track?.platform === 'radio' ? 'RADIO' : formatDuration(effectivePos)}
               </span>
               <input
                 type="range"
                 aria-label="Playback position"
                 min={0}
-                max={sliderMax}
+                max={track?.platform === 'radio' ? 100 : sliderMax}
                 step={1}
-                value={Math.min(effectivePos, sliderMax)}
-                disabled={!track || !canControl}
+                value={track?.platform === 'radio' ? 100 : Math.min(effectivePos, sliderMax)}
+                disabled={!track || !canControl || track.platform === 'radio'}
                 onPointerDown={() => {
                   isDraggingRef.current = true;
                 }}
@@ -221,7 +221,11 @@ export function DesktopPlayerDock({
                 className="flex-1 h-1 bg-white/15 rounded-full appearance-none cursor-pointer accent-[#F97316] disabled:opacity-40"
               />
               <span className="font-mono text-[11px] tabular-nums text-[#6B7280] w-10 shrink-0">
-                {durationSec > 0 ? formatDuration(durationSec) : 'LIVE'}
+                {track?.platform === 'radio'
+                  ? 'LIVE'
+                  : durationSec > 0
+                    ? formatDuration(durationSec)
+                    : 'LIVE'}
               </span>
             </div>
           </>

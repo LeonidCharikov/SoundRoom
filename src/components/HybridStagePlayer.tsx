@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, Music, Play } from 'lucide-react';
+import { ExternalLink, Music, Play, Radio, RefreshCw } from 'lucide-react';
 import {
   DEFAULT_TRACK_ART,
   STAGE_AMBIENT_IMAGE,
@@ -160,6 +160,9 @@ export function HybridStagePlayer({
   const [spotifyDeviceId, setSpotifyDeviceId] = useState<string | null>(null);
   const [spotifySdkError, setSpotifySdkError] = useState<string | null>(null);
   const [artworkFailed, setArtworkFailed] = useState(false);
+  const [radioStreamStatus, setRadioStreamStatus] = useState<'connecting' | 'playing' | 'error'>(
+    'connecting',
+  );
 
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
@@ -318,6 +321,7 @@ export function HybridStagePlayer({
   useEffect(() => {
     setArtworkFailed(false);
     setAutoplayBlocked(false);
+    setRadioStreamStatus('connecting');
     if (track?.platform === 'apple_music') {
       setAppleMode(track.audioUrl ? 'preview' : 'embed');
     }
@@ -600,33 +604,42 @@ export function HybridStagePlayer({
     applyRemoteYouTubeSync(ytPlayerRef.current, playback);
   }, [isYouTube, playback, applyRemoteYouTubeSync]);
 
-  // --- 2. HTML5 Audio & Apple Music Synced Preview ---
-  const safeAudioUrl = isSafeAudioUrl(track?.audioUrl);
+  // --- 2. HTML5 Audio, Live Radio & Apple Music Synced Preview ---
+  const safeAudioUrl = isSafeAudioUrl(track?.audioUrl, track?.platform);
   const safeEmbedUrl = isSafeEmbedUrl(track?.embedUrl);
   const safeSourceUrl = isSafeHttpsUrl(track?.sourceUrl);
+  const isRadio = track?.platform === 'radio';
 
   const usesHtmlAudio =
     Boolean(safeAudioUrl) &&
-    (track?.platform === 'local_audio' || (track?.platform === 'apple_music' && appleMode === 'preview'));
+    (track?.platform === 'local_audio' ||
+      track?.platform === 'radio' ||
+      (track?.platform === 'apple_music' && appleMode === 'preview'));
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!usesHtmlAudio || !audio || !safeAudioUrl) return;
 
-    const targetPos = computeTargetPositionRef.current(playback);
-    const seekTolerance = playback.isPlaying ? 0.85 : 0.4;
     remoteSyncUntilRef.current = Date.now() + 800;
 
-    if (Number.isFinite(audio.duration) && audio.duration > 0) {
-      const clamped = Math.min(targetPos, Math.max(0, audio.duration - 0.5));
-      if (Math.abs(audio.currentTime - clamped) > seekTolerance) {
-        audio.currentTime = clamped;
-      }
-    } else if (targetPos > seekTolerance && Math.abs(audio.currentTime - targetPos) > seekTolerance) {
-      try {
-        audio.currentTime = targetPos;
-      } catch {
-        // Seek applies on metadata load
+    if (!isRadio) {
+      const targetPos = computeTargetPositionRef.current(playback);
+      const seekTolerance = playback.isPlaying ? 0.85 : 0.4;
+
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        const clamped = Math.min(targetPos, Math.max(0, audio.duration - 0.5));
+        if (Math.abs(audio.currentTime - clamped) > seekTolerance) {
+          audio.currentTime = clamped;
+        }
+      } else if (
+        targetPos > seekTolerance &&
+        Math.abs(audio.currentTime - targetPos) > seekTolerance
+      ) {
+        try {
+          audio.currentTime = targetPos;
+        } catch {
+          // Seek applies on metadata load
+        }
       }
     }
 
@@ -634,13 +647,16 @@ export function HybridStagePlayer({
       const promise = audio.play();
       if (promise) {
         promise
-          .then(() => setAutoplayBlocked(false))
+          .then(() => {
+            setAutoplayBlocked(false);
+            if (isRadio) setRadioStreamStatus('playing');
+          })
           .catch(() => setAutoplayBlocked(true));
       }
     } else {
       audio.pause();
     }
-  }, [usesHtmlAudio, track?.id, track?.audioUrl, playback]);
+  }, [usesHtmlAudio, isRadio, track?.id, track?.audioUrl, playback]);
 
   // --- 3. Spotify Web Playback SDK ---
   const usesSpotifySdk =
@@ -757,7 +773,7 @@ export function HybridStagePlayer({
     if (spotifyPlayerRef.current) {
       spotifyPlayerRef.current.setVolume(muted ? 0 : volume / 100).catch(() => {});
     }
-  }, [volume, muted]);
+  }, [volume, muted, usesHtmlAudio, track?.id]);
 
   const handleForceResync = useCallback(() => {
     if (!trackRef.current) return;
@@ -781,6 +797,19 @@ export function HybridStagePlayer({
     }
 
     if (usesHtmlAudio && audioRef.current) {
+      if (trackRef.current.platform === 'radio') {
+        setRadioStreamStatus('connecting');
+        audioRef.current.load();
+        if (pb.isPlaying) {
+          audioRef.current
+            .play()
+            .then(() => setRadioStreamStatus('playing'))
+            .catch(() => setAutoplayBlocked(true));
+        } else {
+          audioRef.current.pause();
+        }
+        return;
+      }
       audioRef.current.currentTime = targetPos;
       if (pb.isPlaying) {
         audioRef.current.play().catch(() => setAutoplayBlocked(true));
@@ -935,40 +964,89 @@ export function HybridStagePlayer({
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
             <div className="relative z-10 flex items-center gap-6 max-w-xl w-full">
-              <div className="w-32 h-32 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24]">
-                <img
-                  src={artworkSrc}
-                  alt={track.title}
-                  referrerPolicy="no-referrer"
-                  onError={() => setArtworkFailed(true)}
-                  className="w-full h-full object-cover"
-                />
+              <div className="w-32 h-32 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24] flex items-center justify-center">
+                {track.platform === 'radio' && (!track.artworkUrl || artworkFailed) ? (
+                  <Radio className="w-10 h-10 text-[#F97316]" />
+                ) : (
+                  <img
+                    src={artworkSrc}
+                    alt={track.title}
+                    referrerPolicy="no-referrer"
+                    onError={() => setArtworkFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-xs text-[#FB923C] font-medium mb-1">
-                  {track.platform === 'apple_music'
-                    ? 'Apple Music · Synced Preview'
-                    : 'Room Audio Stream · Full Sync'}
+                  {track.platform === 'radio'
+                    ? `Live Radio · ${
+                        radioStreamStatus === 'error'
+                          ? 'Stream unavailable'
+                          : !playback.isPlaying
+                            ? 'Paused'
+                            : radioStreamStatus === 'playing'
+                              ? 'On Air'
+                              : 'Tuning live stream...'
+                      }`
+                    : track.platform === 'apple_music'
+                      ? 'Apple Music · Synced Preview'
+                      : 'Room Audio Stream · Full Sync'}
                 </p>
                 <h3 className="text-lg font-semibold text-white truncate">{track.title}</h3>
                 <p className="text-sm text-[#D1D5DB] truncate">{track.artist}</p>
+                {track.platform === 'radio' && radioStreamStatus === 'error' && (
+                  <div className="mt-3 flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleForceResync}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.1] rounded-md transition-colors whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Reconnect Stream</span>
+                    </button>
+                    <span className="text-[11px] text-[#9CA3AF]">
+                      Station stream may be offline or geo-restricted.
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
             <audio
               ref={audioRef}
+              key={`${track.id}-${safeAudioUrl}`}
               src={resolveMediaAssetUrl(safeAudioUrl) ?? undefined}
-              preload="auto"
+              preload={track.platform === 'radio' ? 'none' : 'auto'}
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
-                const target = computeTargetPosition(playbackRef.current);
-                if (target > 0.5 && target < (el.duration || Infinity)) {
-                  el.currentTime = target;
+                if (track.platform !== 'radio') {
+                  const target = computeTargetPosition(playbackRef.current);
+                  if (target > 0.5 && target < (el.duration || Infinity)) {
+                    el.currentTime = target;
+                  }
                 }
                 if (playbackRef.current.isPlaying) {
-                  el.play().catch(() => setAutoplayBlocked(true));
+                  el.play()
+                    .then(() => {
+                      setAutoplayBlocked(false);
+                      if (track.platform === 'radio') setRadioStreamStatus('playing');
+                    })
+                    .catch(() => setAutoplayBlocked(true));
                 }
               }}
-              onEnded={() => onNext(track.id)}
+              onPlaying={() => {
+                setAutoplayBlocked(false);
+                if (track.platform === 'radio') setRadioStreamStatus('playing');
+              }}
+              onWaiting={() => {
+                if (track.platform === 'radio') setRadioStreamStatus('connecting');
+              }}
+              onError={() => {
+                if (track.platform === 'radio') setRadioStreamStatus('error');
+              }}
+              onEnded={() => {
+                if (track.platform !== 'radio') onNext(track.id);
+              }}
             />
           </div>
         ) : track.platform === 'spotify' ? (
@@ -1072,7 +1150,11 @@ export function HybridStagePlayer({
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Join Live Audio at {formatDuration(displayPos)}</span>
+              <span>
+                {track.platform === 'radio'
+                  ? 'Join Live Radio Stream'
+                  : `Join Live Audio at ${formatDuration(displayPos)}`}
+              </span>
             </button>
           </div>
         )}

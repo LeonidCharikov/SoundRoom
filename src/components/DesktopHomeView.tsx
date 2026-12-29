@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, BookOpen, Headphones, History, Plus, Radio, X } from 'lucide-react';
+import { AppWindow, ArrowRight, BookOpen, Headphones, History, Plus, Radio, X } from 'lucide-react';
 import {
   DEFAULT_TRACK_ART,
   LOBBY_HERO_IMAGE,
@@ -19,6 +19,7 @@ interface DesktopHomeViewProps {
   onRejoinLastRoom: () => void;
   onClearLastRoom: () => void;
   onOpenCreateModal: () => void;
+  onOpenMiniPlayers: () => void;
   onOpenSpotifyModal: () => void;
   onOpenGuide: (topic?: GuideTopicId) => void;
 }
@@ -33,6 +34,7 @@ export function DesktopHomeView({
   onRejoinLastRoom,
   onClearLastRoom,
   onOpenCreateModal,
+  onOpenMiniPlayers,
   onOpenSpotifyModal,
   onOpenGuide,
 }: DesktopHomeViewProps) {
@@ -69,8 +71,8 @@ export function DesktopHomeView({
                 Select a listening room or start a broadcast
               </h1>
               <p className="text-xs text-[#D1D5DB] leading-relaxed">
-                Stream desktop audio over WebRTC or sync YouTube, Spotify PKCE, Apple Music,
-                SoundCloud, and local tracks in real time.
+                Stream desktop audio over WebRTC, tune global live radio stations, or sync YouTube,
+                Spotify PKCE, SoundCloud, and Mini Web Players in real time.
               </p>
             </div>
 
@@ -82,6 +84,14 @@ export function DesktopHomeView({
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Create Room</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenMiniPlayers}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.1] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <AppWindow className="w-3.5 h-3.5 text-[#FB923C]" />
+                <span>Mini Web Players</span>
               </button>
               <button
                 type="button"

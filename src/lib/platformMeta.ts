@@ -18,6 +18,8 @@ export function getPlatformLabel(platform: MediaPlatform): string {
       return 'SoundCloud';
     case 'local_audio':
       return 'Room Audio';
+    case 'radio':
+      return 'Live Radio';
   }
 }
 

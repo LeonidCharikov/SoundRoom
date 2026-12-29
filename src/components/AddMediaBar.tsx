@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppWindow,
   ArrowLeft,
   BookOpen,
+  Globe,
   Heart,
   Link2,
   ListMusic,
@@ -32,8 +34,9 @@ import type {
   SpotifyPlaylistSummary,
 } from '../types';
 import type { GuideTopicId } from './PlatformGuide';
+import { RadioStationsBrowser } from './RadioStationsBrowser';
 
-type ComposerTab = 'search' | 'library' | 'webrtc' | 'link' | 'upload';
+type ComposerTab = 'search' | 'radio' | 'library' | 'webrtc' | 'link' | 'upload';
 type SearchSource = 'youtube' | 'youtube_music' | 'apple' | 'spotify';
 type LibrarySection = 'playlists' | 'liked';
 
@@ -50,6 +53,7 @@ interface AddMediaBarProps {
   onStartBroadcast: (mode: BroadcastCaptureMode) => void;
   onStopBroadcast: () => void;
   onOpenConnectSpotify: () => void;
+  onOpenMiniPlayers: () => void;
   onOpenGuide: (topic?: GuideTopicId) => void;
 }
 
@@ -81,6 +85,7 @@ export function AddMediaBar({
   onStartBroadcast,
   onStopBroadcast,
   onOpenConnectSpotify,
+  onOpenMiniPlayers,
   onOpenGuide,
 }: AddMediaBarProps) {
   const [activeTab, setActiveTab] = useState<ComposerTab>('search');
@@ -340,6 +345,18 @@ export function AddMediaBar({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('radio')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'radio'
+                ? 'bg-[#1F232C] text-white'
+                : 'text-[#9CA3AF] hover:text-white'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>Radio</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('library')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'library'
@@ -388,25 +405,36 @@ export function AddMediaBar({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (activeTab === 'webrtc') onOpenGuide('webrtc');
-            else if (activeTab === 'library') onOpenGuide('spotify');
-            else if (activeTab === 'link') onOpenGuide('youtube');
-            else if (activeTab === 'search') {
-              if (searchSource === 'spotify') onOpenGuide('spotify');
-              else if (searchSource === 'apple') onOpenGuide('apple');
-              else onOpenGuide('youtube');
-            } else {
-              onOpenGuide('soundcloud-local');
-            }
-          }}
-          className="inline-flex items-center gap-1.5 text-xs text-[#9CA3AF] hover:text-[#FB923C] transition-colors whitespace-nowrap"
-        >
-          <BookOpen className="w-3.5 h-3.5" />
-          <span>How to use platforms</span>
-        </button>
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenMiniPlayers}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5E7EB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
+          >
+            <AppWindow className="w-3.5 h-3.5 text-[#FB923C]" />
+            <span>Mini Web Players</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (activeTab === 'webrtc') onOpenGuide('webrtc');
+              else if (activeTab === 'library') onOpenGuide('spotify');
+              else if (activeTab === 'link') onOpenGuide('youtube');
+              else if (activeTab === 'search') {
+                if (searchSource === 'spotify') onOpenGuide('spotify');
+                else if (searchSource === 'apple') onOpenGuide('apple');
+                else onOpenGuide('youtube');
+              } else {
+                onOpenGuide('soundcloud-local');
+              }
+            }}
+            className="inline-flex items-center gap-1.5 text-xs text-[#9CA3AF] hover:text-[#FB923C] transition-colors whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Guide</span>
+          </button>
+        </div>
       </div>
 
       {/* Tab 1: Search Music (YouTube, YT Music, Apple Music, Spotify) */}
@@ -484,6 +512,23 @@ export function AddMediaBar({
             </div>
           )}
 
+          {searchSource === 'apple' && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 bg-[#0B0C0F] border border-white/[0.08] rounded-lg text-xs text-[#D1D5DB]">
+              <span>
+                Apple Music catalog search plays 30-second synced previews. For your full Apple
+                Music account & playlists, launch the compact Mini Web Player window.
+              </span>
+              <button
+                type="button"
+                onClick={onOpenMiniPlayers}
+                className="inline-flex items-center gap-1.5 text-[#FB923C] hover:text-white font-medium whitespace-nowrap shrink-0"
+              >
+                <AppWindow className="w-3.5 h-3.5" />
+                <span>Open Apple Music Window</span>
+              </button>
+            </div>
+          )}
+
           {searchError && (
             <p role="alert" className="text-xs text-[#F87171]">
               {searchError}
@@ -500,6 +545,11 @@ export function AddMediaBar({
                 </p>
               )}
         </div>
+      )}
+
+      {/* Tab 2: Live Global Radio Stations (Country Flags + Genre Filters) */}
+      {activeTab === 'radio' && (
+        <RadioStationsBrowser canControl={canControl} onAddTrack={onAddTrack} />
       )}
 
       {/* Tab 2: My Spotify (Playlists & Liked Songs Browser) */}
@@ -702,6 +752,14 @@ export function AddMediaBar({
                   >
                     <Mic className="w-3.5 h-3.5" />
                     <span>Share Audio Input</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenMiniPlayers}
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#14171F] hover:bg-[#1E222D] border border-white/[0.09] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <AppWindow className="w-3.5 h-3.5 text-[#FB923C]" />
+                    <span>Mini Web Players</span>
                   </button>
                 </>
               )}

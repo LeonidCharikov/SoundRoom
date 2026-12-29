@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::UpdaterExt;
 
 const SPOTIFY_LOOPBACK_ADDR: &str = "127.0.0.1:43821";
@@ -50,6 +50,9 @@ fn is_allowed_music_url(raw: &str) -> bool {
             | "open.spotify.com"
             | "itunes.apple.com"
             | "soundcloud.com"
+            | "de1.api.radio-browser.info"
+            | "fi1.api.radio-browser.info"
+            | "at1.api.radio-browser.info"
     )
 }
 
@@ -355,6 +358,99 @@ fn window_close(window: tauri::Window) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
+const MINI_PLAYER_SERVICES: &[(&str, &str, &str)] = &[
+    ("apple_music", "Apple Music — Soundroom Mini Player", "https://music.apple.com/"),
+    ("spotify", "Spotify — Soundroom Mini Player", "https://open.spotify.com/"),
+    ("youtube_music", "YouTube Music — Soundroom Mini Player", "https://music.youtube.com/"),
+    ("soundcloud", "SoundCloud — Soundroom Mini Player", "https://soundcloud.com/"),
+    ("tidal", "TIDAL — Soundroom Mini Player", "https://listen.tidal.com/"),
+    ("deezer", "Deezer — Soundroom Mini Player", "https://www.deezer.com/"),
+];
+
+fn lookup_mini_player_service(service_id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    MINI_PLAYER_SERVICES
+        .iter()
+        .copied()
+        .find(|(id, _, _)| *id == service_id)
+}
+
+#[tauri::command]
+fn open_mini_web_player(
+    app: AppHandle,
+    service_id: String,
+    always_on_top: Option<bool>,
+) -> Result<(), String> {
+    let (id, title, url_str) = lookup_mini_player_service(service_id.trim())
+        .ok_or_else(|| "Unsupported web player service.".to_string())?;
+    let label = format!("mini-player-{id}");
+    let pinned = always_on_top.unwrap_or(false);
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.set_always_on_top(pinned);
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let parsed_url: Url = url_str
+        .parse()
+        .map_err(|e| format!("Invalid service URL: {e}"))?;
+
+    // Child window label "mini-player-*" is intentionally outside capabilities/default.json
+    // ("windows": ["main"]), so external websites have zero access to Tauri IPC commands.
+    WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed_url))
+        .title(title)
+        .inner_size(460.0, 720.0)
+        .min_inner_size(360.0, 480.0)
+        .resizable(true)
+        .decorations(true)
+        .always_on_top(pinned)
+        .on_navigation(|nav_url| nav_url.scheme() == "https")
+        .build()
+        .map_err(|e| format!("Could not open Mini Web Player window: {e}"))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+fn set_mini_web_player_always_on_top(
+    app: AppHandle,
+    service_id: String,
+    always_on_top: bool,
+) -> Result<(), String> {
+    let (id, _, _) = lookup_mini_player_service(service_id.trim())
+        .ok_or_else(|| "Unsupported web player service.".to_string())?;
+    let label = format!("mini-player-{id}");
+    if let Some(win) = app.get_webview_window(&label) {
+        win.set_always_on_top(always_on_top)
+            .map_err(|e| format!("Failed to update window pin state: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn close_mini_web_player(app: AppHandle, service_id: String) -> Result<(), String> {
+    let (id, _, _) = lookup_mini_player_service(service_id.trim())
+        .ok_or_else(|| "Unsupported web player service.".to_string())?;
+    let label = format!("mini-player-{id}");
+    if let Some(win) = app.get_webview_window(&label) {
+        win.close().map_err(|e| format!("Failed to close mini player: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_open_mini_web_players(app: AppHandle) -> Vec<String> {
+    MINI_PLAYER_SERVICES
+        .iter()
+        .filter_map(|(id, _, _)| {
+            let label = format!("mini-player-{id}");
+            app.get_webview_window(&label).map(|_| (*id).to_string())
+        })
+        .collect()
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -368,7 +464,11 @@ fn main() {
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
-            window_close
+            window_close,
+            open_mini_web_player,
+            set_mini_web_player_always_on_top,
+            close_mini_web_player,
+            list_open_mini_web_players
         ])
         .run(tauri::generate_context!())
         .expect("error while running Soundroom desktop application");

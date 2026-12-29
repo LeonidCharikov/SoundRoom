@@ -227,6 +227,159 @@ app.get('/api/search', mediaResolveLimiter, async (req, res) => {
   res.json({ results });
 });
 
+const RADIO_BROWSER_MIRRORS = [
+  'https://de1.api.radio-browser.info',
+  'https://fi1.api.radio-browser.info',
+  'https://at1.api.radio-browser.info',
+];
+
+function isPrivateOrLoopbackStreamHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (/^(fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(host)) return true;
+  return false;
+}
+
+function sanitizeHttpsPublicUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    if (isPrivateOrLoopbackStreamHost(parsed.hostname)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+app.get('/api/radio/stations', mediaResolveLimiter, async (req, res) => {
+  const rawCountry = typeof req.query['country'] === 'string' ? req.query['country'].trim().toUpperCase() : '';
+  const rawGenre = typeof req.query['genre'] === 'string' ? req.query['genre'].trim().toLowerCase() : '';
+  const rawQuery = typeof req.query['q'] === 'string' ? req.query['q'].trim().slice(0, 64) : '';
+
+  const qs = new URLSearchParams({
+    limit: '60',
+    order: 'clickcount',
+    reverse: 'true',
+    hidebroken: 'true',
+    is_https: 'true',
+  });
+  if (/^[A-Z]{2}$/.test(rawCountry)) qs.set('countrycode', rawCountry);
+  if (/^[a-z0-9 -]{1,32}$/.test(rawGenre)) qs.set('tag', rawGenre);
+  if (rawQuery) qs.set('name', rawQuery);
+
+  for (const mirror of RADIO_BROWSER_MIRRORS) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 7000);
+    try {
+      const upstream = await fetch(`${mirror}/json/stations/search?${qs.toString()}`, {
+        headers: {
+          'User-Agent': 'Soundroom/1.0 (+https://github.com/LeonidCharikov/Soundroom)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      if (!upstream.ok) continue;
+
+      const rawStations = (await upstream.json()) as Array<{
+        stationuuid?: string;
+        name?: string;
+        url?: string;
+        url_resolved?: string;
+        homepage?: string;
+        favicon?: string;
+        country?: string;
+        countrycode?: string;
+        tags?: string;
+        codec?: string;
+        bitrate?: number;
+        votes?: number;
+        hls?: number;
+        lastcheckok?: number;
+      }>;
+
+      const seenUrls = new Set<string>();
+      const seenNames = new Set<string>();
+      const stations = [];
+
+      for (const item of Array.isArray(rawStations) ? rawStations : []) {
+        if (item.hls === 1 || item.lastcheckok === 0) continue;
+        const streamUrl = sanitizeHttpsPublicUrl(item.url_resolved || item.url);
+        if (!streamUrl || seenUrls.has(streamUrl)) continue;
+        const pathLower = new URL(streamUrl).pathname.toLowerCase();
+        if (
+          pathLower.endsWith('.m3u8') ||
+          pathLower.endsWith('.m3u') ||
+          pathLower.endsWith('.pls') ||
+          pathLower.endsWith('.asx')
+        ) {
+          continue;
+        }
+        const name = (item.name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!name || seenNames.has(name.toLowerCase())) continue;
+
+        seenUrls.add(streamUrl);
+        seenNames.add(name.toLowerCase());
+
+        const cc = (item.countrycode || '').trim().toUpperCase();
+        stations.push({
+          id: (item.stationuuid || `rb-${stations.length}`).slice(0, 64),
+          name,
+          streamUrl,
+          homepageUrl: sanitizeHttpsPublicUrl(item.homepage),
+          faviconUrl: sanitizeHttpsPublicUrl(item.favicon),
+          countryCode: /^[A-Z]{2}$/.test(cc) ? cc : '',
+          countryName: (item.country || '').trim().slice(0, 48) || 'Global',
+          tags: (item.tags || '')
+            .split(',')
+            .map((t) => t.trim().toLowerCase())
+            .filter((t) => t.length >= 2 && t.length <= 24)
+            .slice(0, 4),
+          codec: ((item.codec || 'MP3').toUpperCase().slice(0, 12) === 'UNKNOWN'
+            ? 'STREAM'
+            : (item.codec || 'MP3').toUpperCase().slice(0, 12)),
+          bitrate: typeof item.bitrate === 'number' && item.bitrate > 0 ? Math.round(item.bitrate) : 0,
+          votes: typeof item.votes === 'number' && item.votes > 0 ? Math.round(item.votes) : 0,
+        });
+
+        if (stations.length >= 30) break;
+      }
+
+      res.json({ stations });
+      return;
+    } catch {
+      // Try next mirror
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  res.status(502).json({ error: 'Global radio directory is temporarily unavailable.', stations: [] });
+});
+
 app.get('/api/spotify/liked', async (req, res) => {
   const spotifyAccessToken = extractBearerToken(req.headers.authorization);
   if (!spotifyAccessToken) {

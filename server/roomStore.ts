@@ -178,6 +178,37 @@ function getEffectivePositionSec(playback: PlaybackState, nowMs: number): number
   return Math.max(0, playback.positionSec + elapsedSec);
 }
 
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (/^(fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(host)) {
+    return true;
+  }
+  return false;
+}
+
 function sanitizeTrackDraft(draft: ResolvedMediaDraft): ResolvedMediaDraft | null {
   if (!draft || typeof draft !== 'object') return null;
   const allowedPlatforms = new Set([
@@ -187,6 +218,7 @@ function sanitizeTrackDraft(draft: ResolvedMediaDraft): ResolvedMediaDraft | nul
     'apple_music',
     'soundcloud',
     'local_audio',
+    'radio',
   ]);
   if (!allowedPlatforms.has(draft.platform)) return null;
   if (typeof draft.title !== 'string' || !draft.title.trim()) return null;
@@ -231,12 +263,20 @@ function sanitizeTrackDraft(draft: ResolvedMediaDraft): ResolvedMediaDraft | nul
     try {
       const parsed = new URL(value);
       if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-      if (!parsed.hostname.toLowerCase().endsWith('.mzstatic.com')) return null;
+      const host = parsed.hostname.toLowerCase();
+      if (isPrivateOrLoopbackHost(host)) return null;
+      if (draft.platform === 'radio') {
+        return parsed.toString();
+      }
+      if (!host.endsWith('.mzstatic.com')) return null;
       return parsed.toString();
     } catch {
       return null;
     }
   };
+
+  const audioUrl = isSafeAudioUrl(draft.audioUrl);
+  if (draft.platform === 'radio' && !audioUrl) return null;
 
   return {
     platform: draft.platform,
@@ -253,13 +293,15 @@ function sanitizeTrackDraft(draft: ResolvedMediaDraft): ResolvedMediaDraft | nul
       /^spotify:(track|album|playlist|episode):[a-zA-Z0-9]{22}$/.test(draft.spotifyUri)
         ? draft.spotifyUri
         : null,
-    audioUrl: isSafeAudioUrl(draft.audioUrl),
+    audioUrl,
     durationSec:
-      typeof draft.durationSec === 'number' &&
-      Number.isFinite(draft.durationSec) &&
-      draft.durationSec > 0
-        ? Math.min(86400, Math.round(draft.durationSec))
-        : null,
+      draft.platform === 'radio'
+        ? null
+        : typeof draft.durationSec === 'number' &&
+            Number.isFinite(draft.durationSec) &&
+            draft.durationSec > 0
+          ? Math.min(86400, Math.round(draft.durationSec))
+          : null,
     syncCapability: draft.syncCapability,
   };
 }
