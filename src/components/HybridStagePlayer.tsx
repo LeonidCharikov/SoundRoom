@@ -655,6 +655,9 @@ export function HybridStagePlayer({
     }
 
     if (playback.isPlaying) {
+      if (isRadio && audio.readyState === 0) {
+        audio.load();
+      }
       const promise = audio.play();
       if (promise) {
         promise
@@ -662,7 +665,12 @@ export function HybridStagePlayer({
             setAutoplayBlocked(false);
             if (isRadio) setRadioStreamStatus('playing');
           })
-          .catch(() => setAutoplayBlocked(true));
+          .catch((err: unknown) => {
+            const name =
+              err && typeof err === 'object' && 'name' in err ? String((err as { name: unknown }).name) : '';
+            if (name === 'AbortError') return;
+            setAutoplayBlocked(true);
+          });
       }
     } else {
       audio.pause();
@@ -883,7 +891,7 @@ export function HybridStagePlayer({
           ref={audioRef}
           key={`${track.id}-${safeAudioUrl}`}
           src={resolveMediaAssetUrl(safeAudioUrl) ?? undefined}
-          preload={track.platform === 'radio' ? 'none' : 'auto'}
+          preload="auto"
           onLoadedMetadata={(e) => {
             const el = e.currentTarget;
             if (track.platform !== 'radio') {
@@ -898,7 +906,30 @@ export function HybridStagePlayer({
                   setAutoplayBlocked(false);
                   if (track.platform === 'radio') setRadioStreamStatus('playing');
                 })
-                .catch(() => setAutoplayBlocked(true));
+                .catch((err: unknown) => {
+                  const name =
+                    err && typeof err === 'object' && 'name' in err
+                      ? String((err as { name: unknown }).name)
+                      : '';
+                  if (name !== 'AbortError') setAutoplayBlocked(true);
+                });
+            }
+          }}
+          onCanPlay={(e) => {
+            const el = e.currentTarget;
+            if (playbackRef.current.isPlaying && el.paused) {
+              el.play()
+                .then(() => {
+                  setAutoplayBlocked(false);
+                  if (track.platform === 'radio') setRadioStreamStatus('playing');
+                })
+                .catch((err: unknown) => {
+                  const name =
+                    err && typeof err === 'object' && 'name' in err
+                      ? String((err as { name: unknown }).name)
+                      : '';
+                  if (name !== 'AbortError') setAutoplayBlocked(true);
+                });
             }
           }}
           onPlaying={() => {

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   Globe,
@@ -15,12 +16,12 @@ import {
   POPULAR_COUNTRY_CODES,
   RADIO_COUNTRIES,
   RADIO_GENRES,
-  countryCodeToFlag,
   radioStationToDraft,
   searchRadioStations,
   type RadioStation,
 } from '../services/radioService';
 import type { ResolvedMediaDraft } from '../types';
+import { CountryFlag } from './CountryFlag';
 
 interface RadioStationsBrowserProps {
   canControl: boolean;
@@ -38,6 +39,11 @@ export function RadioStationsBrowser({
   const [queryInput, setQueryInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [filtersExpanded, setFiltersExpanded] = useState(false);
+
+  const [countryMenuOpen, setCountryMenuOpen] = useState(false);
+  const [countryFilter, setCountryFilter] = useState('');
+  const countryDropdownRef = useRef<HTMLDivElement | null>(null);
+  const countryFilterInputRef = useRef<HTMLInputElement | null>(null);
 
   const [stations, setStations] = useState<RadioStation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,6 +68,48 @@ export function RadioStationsBrowser({
     void loadStations({ countryCode, genre, query: appliedQuery });
   }, [countryCode, genre, appliedQuery, loadStations]);
 
+  useEffect(() => {
+    if (!countryMenuOpen) return;
+    countryFilterInputRef.current?.focus();
+
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        countryDropdownRef.current &&
+        !countryDropdownRef.current.contains(e.target as Node)
+      ) {
+        setCountryMenuOpen(false);
+        setCountryFilter('');
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCountryMenuOpen(false);
+        setCountryFilter('');
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [countryMenuOpen]);
+
+  const selectedCountry = useMemo(
+    () => RADIO_COUNTRIES.find((c) => c.code === countryCode) ?? null,
+    [countryCode],
+  );
+
+  const filteredCountries = useMemo(() => {
+    const q = countryFilter.trim().toLowerCase();
+    if (!q) return RADIO_COUNTRIES;
+    return RADIO_COUNTRIES.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q),
+    );
+  }, [countryFilter]);
+
   const handleSubmitSearch = (e: React.FormEvent) => {
     e.preventDefault();
     setAppliedQuery(queryInput.trim());
@@ -79,7 +127,7 @@ export function RadioStationsBrowser({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2.5">
-      {/* Compact Search + Country + Genre + Quick-Filters Toggle */}
+      {/* Compact Search + Custom Flag Country Dropdown + Genre + Quick-Filters Toggle */}
       <form onSubmit={handleSubmitSearch} className="flex flex-wrap items-center gap-2 shrink-0">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-[var(--sr-text-subtle)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -111,19 +159,122 @@ export function RadioStationsBrowser({
           )}
         </div>
 
-        <select
-          value={countryCode}
-          onChange={(e) => setCountryCode(e.target.value)}
-          aria-label="Filter radio stations by country"
-          className="px-2.5 py-2 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded-lg focus:outline-none focus:border-[var(--sr-accent)] shrink-0 sm:w-44"
-        >
-          <option value="">🌐 All Countries</option>
-          {RADIO_COUNTRIES.map((c) => (
-            <option key={c.code} value={c.code}>
-              {c.flag} {c.name}
-            </option>
-          ))}
-        </select>
+        {/* Custom Country Selector with inline SVG flags (works on Windows Desktop too) */}
+        <div ref={countryDropdownRef} className="relative shrink-0 sm:w-48">
+          <button
+            type="button"
+            onClick={() => setCountryMenuOpen((prev) => !prev)}
+            aria-haspopup="listbox"
+            aria-expanded={countryMenuOpen}
+            aria-label="Filter radio stations by country"
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-inset)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border-strong)] rounded-lg focus:outline-none focus:border-[var(--sr-accent)] transition-colors"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              {selectedCountry ? (
+                <CountryFlag code={selectedCountry.code} />
+              ) : (
+                <Globe className="w-3.5 h-3.5 text-[var(--sr-text-muted)] shrink-0" />
+              )}
+              <span className="truncate">
+                {selectedCountry ? selectedCountry.name : 'All Countries'}
+              </span>
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-[var(--sr-text-muted)] shrink-0 transition-transform ${
+                countryMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {countryMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="Select country"
+              className="absolute left-0 right-0 sm:w-60 mt-1.5 z-40 rounded-lg bg-[var(--sr-bg-panel)] border border-[var(--sr-border-strong)] shadow-2xl overflow-hidden"
+            >
+              <div className="p-2 border-b border-[var(--sr-border)] bg-[var(--sr-bg-panel-header)]">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--sr-text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={countryFilterInputRef}
+                    type="text"
+                    value={countryFilter}
+                    onChange={(e) => setCountryFilter(e.target.value)}
+                    placeholder="Filter country..."
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] rounded-md focus:outline-none focus:border-[var(--sr-accent)]"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto p-1">
+                {!countryFilter.trim() && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={countryCode === ''}
+                    onClick={() => {
+                      setCountryCode('');
+                      setCountryMenuOpen(false);
+                      setCountryFilter('');
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-md transition-colors ${
+                      countryCode === ''
+                        ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)] font-medium'
+                        : 'text-[var(--sr-text-secondary)] hover:bg-[var(--sr-bg-subtle-hover)] hover:text-[var(--sr-text-primary)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Globe className="w-3.5 h-3.5 text-[var(--sr-text-muted)] shrink-0" />
+                      <span className="truncate">All Countries</span>
+                    </span>
+                    {countryCode === '' && (
+                      <Check className="w-3.5 h-3.5 text-[var(--sr-accent)] shrink-0" />
+                    )}
+                  </button>
+                )}
+
+                {filteredCountries.map((c) => {
+                  const selected = countryCode === c.code;
+                  return (
+                    <button
+                      key={c.code}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={() => {
+                        setCountryCode(c.code);
+                        setCountryMenuOpen(false);
+                        setCountryFilter('');
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-md transition-colors ${
+                        selected
+                          ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)] font-medium'
+                          : 'text-[var(--sr-text-secondary)] hover:bg-[var(--sr-bg-subtle-hover)] hover:text-[var(--sr-text-primary)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <CountryFlag code={c.code} />
+                        <span className="truncate">{c.name}</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <span className="font-mono text-[10px] text-[var(--sr-text-subtle)]">
+                          {c.code}
+                        </span>
+                        {selected && <Check className="w-3.5 h-3.5 text-[var(--sr-accent)]" />}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {filteredCountries.length === 0 && (
+                  <p className="px-2.5 py-3 text-center text-xs text-[var(--sr-text-muted)]">
+                    No matching countries
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <select
           value={genre}
@@ -222,7 +373,7 @@ export function RadioStationsBrowser({
                       : 'bg-[var(--sr-bg-panel)] text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] border-[var(--sr-border)]'
                   }`}
                 >
-                  <span aria-hidden="true">{info.flag}</span>
+                  <CountryFlag code={code} />
                   <span>{code}</span>
                 </button>
               );
@@ -293,7 +444,6 @@ export function RadioStationsBrowser({
 
           <div className="flex-1 min-h-[200px] overflow-y-auto divide-y divide-[var(--sr-border-subtle)] border border-[var(--sr-border)] rounded-lg bg-[var(--sr-bg-inset)]">
             {stations.map((station) => {
-              const flag = station.countryCode ? countryCodeToFlag(station.countryCode) : '🌐';
               const showFavicon = Boolean(station.faviconUrl) && !failedIcons[station.id];
               const topTags = station.tags.slice(0, 2).join(', ');
               const draft = radioStationToDraft(station);
@@ -323,9 +473,12 @@ export function RadioStationsBrowser({
                     <p className="text-sm font-medium text-[var(--sr-text-primary)] truncate">
                       {station.name}
                     </p>
-                    <p className="text-xs text-[var(--sr-text-muted)] truncate tabular-nums">
-                      <span aria-hidden="true">{flag}</span> {station.countryName}
-                      {topTags ? ` · ${topTags}` : ''}
+                    <p className="flex items-center gap-1.5 text-xs text-[var(--sr-text-muted)] truncate tabular-nums">
+                      <CountryFlag code={station.countryCode} className="w-3.5 h-2.5 rounded-[2px] shrink-0" />
+                      <span className="truncate">
+                        {station.countryName}
+                        {topTags ? ` · ${topTags}` : ''}
+                      </span>
                     </p>
                   </div>
 

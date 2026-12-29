@@ -25,6 +25,7 @@ import { DesktopHomeView } from './components/DesktopHomeView';
 import { OfflineIndicator } from './components/DesktopInstallButton';
 import { DesktopPlayerDock } from './components/DesktopPlayerDock';
 import { DesktopSidebar } from './components/DesktopSidebar';
+import { EmbeddedWebPlayerStage } from './components/EmbeddedWebPlayerStage';
 import { HybridStagePlayer } from './components/HybridStagePlayer';
 import { MiniWebPlayerModal } from './components/MiniWebPlayerModal';
 import { PlatformGuide, type GuideTopicId } from './components/PlatformGuide';
@@ -54,6 +55,7 @@ import {
   needsDesktopServerSetup,
 } from './lib/serverConfig';
 import { applyTheme, getSavedTheme, type AppThemeId } from './lib/themeService';
+import { openMiniWebPlayer, type MiniPlayerServiceId } from './services/miniPlayerService';
 import { updaterService, type UpdaterState } from './services/updaterService';
 import {
   closeWindow,
@@ -103,6 +105,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [stageView, setStageView] = useState<'auto' | 'live' | 'queue'>('auto');
+  const [embeddedWebPlayer, setEmbeddedWebPlayer] = useState<MiniPlayerServiceId | null>(null);
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [theme, setTheme] = useState<AppThemeId>(() => getSavedTheme());
   const [updaterState, setUpdaterState] = useState<UpdaterState>(() => updaterService.getState());
@@ -340,6 +343,7 @@ export default function App() {
     setActiveRoomCode(null);
     setPendingRoomMeta(undefined);
     setGuideOpen(false);
+    setEmbeddedWebPlayer(null);
     setMobileNavOpen(false);
   }, [webrtc]);
 
@@ -347,6 +351,22 @@ export default function App() {
     setGuideTopic(topic);
     setGuideOpen(true);
     setMobileNavOpen(false);
+  }, []);
+
+  const handleOpenEmbeddedWebPlayer = useCallback((serviceId: MiniPlayerServiceId) => {
+    setGuideOpen(false);
+    setMiniPlayerModalOpen(false);
+    setMobileNavOpen(false);
+    setEmbeddedWebPlayer(serviceId);
+  }, []);
+
+  const handlePopOutWebPlayer = useCallback(async (serviceId: MiniPlayerServiceId) => {
+    setEmbeddedWebPlayer(null);
+    try {
+      await openMiniWebPlayer(serviceId, true);
+    } catch {
+      // Ignore pop-out errors in web mode
+    }
   }, []);
 
   const handleCopyInvite = useCallback(async () => {
@@ -449,6 +469,16 @@ export default function App() {
 
   const hasLiveStream = Boolean(roomState?.liveStream);
   const showingLiveStage = hasLiveStream && stageView !== 'queue';
+  const isOverlayObscuringWebview = Boolean(
+    createModalOpen ||
+      spotifyModalOpen ||
+      miniPlayerModalOpen ||
+      updatesModalOpen ||
+      serverModalOpen ||
+      settingsModalOpen ||
+      mobileNavOpen ||
+      (Boolean(activeRoomCode) && guideOpen),
+  );
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--sr-bg-app)] text-[var(--sr-text-primary)]">
@@ -691,6 +721,20 @@ export default function App() {
               onOpenSpotifyModal={() => setSpotifyModalOpen(true)}
               onOpenCreateModal={() => setCreateModalOpen(true)}
             />
+          ) : embeddedWebPlayer ? (
+            <div className="flex-1 min-w-0 h-full flex flex-col p-4 bg-[var(--sr-bg-workspace)] overflow-hidden">
+              <EmbeddedWebPlayerStage
+                serviceId={embeddedWebPlayer}
+                inRoom={false}
+                canControl={false}
+                isBroadcasting={false}
+                obscured={isOverlayObscuringWebview}
+                fullHeight={true}
+                onSelectService={setEmbeddedWebPlayer}
+                onPopOut={(id) => void handlePopOutWebPlayer(id)}
+                onClose={() => setEmbeddedWebPlayer(null)}
+              />
+            </div>
           ) : (
             <DesktopHomeView
               publicRooms={publicRooms}
@@ -950,9 +994,22 @@ export default function App() {
                 </div>
               )}
 
-              {/* Compact Collapsible Now Playing Banner */}
+              {/* Compact Collapsible Now Playing Banner OR Embedded In-App Web Player */}
               <div className="shrink-0">
-                {showingLiveStage && roomState?.liveStream ? (
+                {embeddedWebPlayer && (!showingLiveStage || webrtc.isBroadcasting) ? (
+                  <EmbeddedWebPlayerStage
+                    serviceId={embeddedWebPlayer}
+                    inRoom={true}
+                    canControl={canControl}
+                    isBroadcasting={webrtc.isBroadcasting}
+                    obscured={isOverlayObscuringWebview}
+                    onSelectService={setEmbeddedWebPlayer}
+                    onPopOut={(id) => void handlePopOutWebPlayer(id)}
+                    onStartDesktopStream={() => void webrtc.startBroadcast('display_audio')}
+                    onStopBroadcast={webrtc.stopBroadcast}
+                    onClose={() => setEmbeddedWebPlayer(null)}
+                  />
+                ) : showingLiveStage && roomState?.liveStream ? (
                   <WebRtcLiveStage
                     liveStream={roomState.liveStream}
                     isBroadcasting={webrtc.isBroadcasting}
@@ -1138,7 +1195,10 @@ export default function App() {
         open={miniPlayerModalOpen}
         inRoom={Boolean(activeRoomCode && !joinGate && roomState)}
         canControl={canControl}
+        activeEmbeddedService={embeddedWebPlayer}
         onClose={() => setMiniPlayerModalOpen(false)}
+        onOpenEmbedded={handleOpenEmbeddedWebPlayer}
+        onCloseEmbedded={() => setEmbeddedWebPlayer(null)}
         onStartDesktopStream={() => void webrtc.startBroadcast('display_audio')}
       />
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppWindow, ExternalLink, MonitorUp, Pin, PinOff, X } from 'lucide-react';
+import { AppWindow, ExternalLink, LayoutPanelTop, MonitorUp, Pin, PinOff, X } from 'lucide-react';
 import {
   MINI_PLAYER_SERVICES,
   closeMiniWebPlayer,
@@ -14,7 +14,10 @@ interface MiniWebPlayerModalProps {
   open: boolean;
   inRoom: boolean;
   canControl: boolean;
+  activeEmbeddedService: MiniPlayerServiceId | null;
   onClose: () => void;
+  onOpenEmbedded: (serviceId: MiniPlayerServiceId) => void;
+  onCloseEmbedded: () => void;
   onStartDesktopStream?: () => void;
 }
 
@@ -22,7 +25,10 @@ export function MiniWebPlayerModal({
   open,
   inRoom,
   canControl,
+  activeEmbeddedService,
   onClose,
+  onOpenEmbedded,
+  onCloseEmbedded,
   onStartDesktopStream,
 }: MiniWebPlayerModalProps) {
   const isNative = supportsNativeMiniPlayer();
@@ -45,7 +51,7 @@ export function MiniWebPlayerModal({
 
   if (!open) return null;
 
-  const handleOpenService = async (serviceId: MiniPlayerServiceId) => {
+  const handleOpenPopOut = async (serviceId: MiniPlayerServiceId) => {
     setError(null);
     setBusyId(serviceId);
     try {
@@ -58,7 +64,7 @@ export function MiniWebPlayerModal({
     }
   };
 
-  const handleCloseService = async (serviceId: MiniPlayerServiceId) => {
+  const handleClosePopOut = async (serviceId: MiniPlayerServiceId) => {
     setError(null);
     setBusyId(serviceId);
     try {
@@ -120,7 +126,7 @@ export function MiniWebPlayerModal({
                 }`}
               >
                 {alwaysOnTop ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
-                <span>{alwaysOnTop ? 'Always on top: On' : 'Always on top: Off'}</span>
+                <span>{alwaysOnTop ? 'Pop-out on top: On' : 'Pop-out on top: Off'}</span>
               </button>
             )}
 
@@ -138,11 +144,12 @@ export function MiniWebPlayerModal({
         {/* Body */}
         <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
           <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
-            Open Apple Music, Spotify, YouTube Music, SoundCloud, TIDAL, or Deezer in a clean,
-            compact window with your own saved login session—no developer keys or hidden scraping.
+            Open Apple Music, Spotify, YouTube Music, SoundCloud, TIDAL, or Deezer directly inside
+            Soundroom’s stage with your own saved login session—or pop any player out into a
+            floating window.
             {isNative
-              ? ' Each window runs isolated from Soundroom’s internal permissions.'
-              : ' In the web preview, services open in a dedicated browser tab; use the desktop app for pinned floating mini windows.'}
+              ? ' Each player runs isolated from Soundroom’s internal permissions.'
+              : ' In the web preview, services open in a dedicated browser tab; use the desktop app for built-in embedded players.'}
           </p>
 
           {error && (
@@ -153,13 +160,18 @@ export function MiniWebPlayerModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {MINI_PLAYER_SERVICES.map((service) => {
-              const isOpen = openPlayers.includes(service.id);
+              const isPopOutOpen = openPlayers.includes(service.id);
+              const isEmbeddedActive = activeEmbeddedService === service.id;
               const isBusy = busyId === service.id;
 
               return (
                 <div
                   key={service.id}
-                  className="flex flex-col justify-between gap-3 p-3.5 rounded-lg bg-[var(--sr-bg-inset)] border border-[var(--sr-border)]"
+                  className={`flex flex-col justify-between gap-3 p-3.5 rounded-lg bg-[var(--sr-bg-inset)] border transition-colors ${
+                    isEmbeddedActive
+                      ? 'border-[var(--sr-accent)]/60'
+                      : 'border-[var(--sr-border)]'
+                  }`}
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -185,33 +197,57 @@ export function MiniWebPlayerModal({
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--sr-border-subtle)]">
                     {isNative ? (
                       <>
-                        <span className="text-[11px] text-[var(--sr-text-muted)]">
-                          {isOpen ? 'Window open' : 'Ready to launch'}
+                        <span className="text-[11px] text-[var(--sr-text-muted)] truncate">
+                          {isEmbeddedActive
+                            ? 'Active in stage'
+                            : isPopOutOpen
+                              ? 'Pop-out open'
+                              : 'Ready'}
                         </span>
-                        <div className="flex items-center gap-1.5">
-                          {isOpen && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isPopOutOpen ? (
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => void handleCloseService(service.id)}
-                              className="px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                              onClick={() => void handleClosePopOut(service.id)}
+                              className="px-2 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
                             >
-                              Close
+                              Close Pop-Out
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleOpenPopOut(service.id)}
+                              title="Open in a separate floating window"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                            >
+                              <AppWindow className="w-3 h-3" />
+                              <span>Pop Out</span>
                             </button>
                           )}
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleOpenService(service.id)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
-                              service.id === 'apple_music' || isOpen
-                                ? 'text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)]'
-                                : 'text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)]'
-                            }`}
-                          >
-                            <AppWindow className="w-3.5 h-3.5" />
-                            <span>{isOpen ? 'Focus Window' : 'Open Mini Window'}</span>
-                          </button>
+
+                          {isEmbeddedActive ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onCloseEmbedded();
+                                onClose();
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border-strong)] rounded-md transition-colors whitespace-nowrap"
+                            >
+                              Close Stage
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onOpenEmbedded(service.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-md transition-colors whitespace-nowrap"
+                            >
+                              <LayoutPanelTop className="w-3.5 h-3.5" />
+                              <span>Open in App</span>
+                            </button>
+                          )}
                         </div>
                       </>
                     ) : (

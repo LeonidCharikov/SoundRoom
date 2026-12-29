@@ -5,7 +5,11 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::webview::WebviewBuilder;
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_updater::UpdaterExt;
 
 const SPOTIFY_LOOPBACK_ADDR: &str = "127.0.0.1:43821";
@@ -80,12 +84,15 @@ async fn proxy_http_get(url: String) -> Result<String, String> {
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
+    let user_agent = if url.contains("radio-browser.info") {
+        "Soundroom/1.0 (+https://github.com/LeonidCharikov/Soundroom)"
+    } else {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    };
+
     let mut resp = client
         .get(&url)
-        .header(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        )
+        .header("User-Agent", user_agent)
         .header("Accept-Language", "en-US,en;q=0.9")
         .send()
         .await
@@ -358,6 +365,8 @@ fn window_close(window: tauri::Window) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
+const EMBEDDED_WEB_PLAYER_LABEL: &str = "embedded-web-player";
+
 const MINI_PLAYER_SERVICES: &[(&str, &str, &str)] = &[
     ("apple_music", "Apple Music — Soundroom Mini Player", "https://music.apple.com/"),
     ("spotify", "Spotify — Soundroom Mini Player", "https://open.spotify.com/"),
@@ -374,8 +383,101 @@ fn lookup_mini_player_service(service_id: &str) -> Option<(&'static str, &'stati
         .find(|(id, _, _)| *id == service_id)
 }
 
+fn is_allowed_web_player_nav(nav_url: &Url) -> bool {
+    matches!(nav_url.scheme(), "https" | "about" | "blob" | "data")
+}
+
 #[tauri::command]
-fn open_mini_web_player(
+async fn open_embedded_web_player(
+    app: AppHandle,
+    service_id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    let (_, _, url_str) = lookup_mini_player_service(service_id.trim())
+        .ok_or_else(|| "Unsupported web player service.".to_string())?;
+    let parsed_url: Url = url_str
+        .parse()
+        .map_err(|e| format!("Invalid service URL: {e}"))?;
+
+    let safe_x = if x.is_finite() { x.max(0.0) } else { 0.0 };
+    let safe_y = if y.is_finite() { y.max(0.0) } else { 0.0 };
+    let safe_w = if width.is_finite() { width.max(240.0) } else { 640.0 };
+    let safe_h = if height.is_finite() { height.max(180.0) } else { 360.0 };
+
+    if let Some(existing) = app.get_webview(EMBEDDED_WEB_PLAYER_LABEL) {
+        let _ = existing.set_position(LogicalPosition::new(safe_x, safe_y));
+        let _ = existing.set_size(LogicalSize::new(safe_w, safe_h));
+        let _ = existing.navigate(parsed_url);
+        let _ = existing.show();
+        return Ok(());
+    }
+
+    let main_window = app
+        .get_window("main")
+        .ok_or_else(|| "Main Soundroom window unavailable.".to_string())?;
+
+    // External HTTPS webviews receive zero Tauri IPC capabilities by default (no remote.urls
+    // in capabilities/default.json). Must run inside an async command to avoid WebView2 STA deadlocks.
+    let builder = WebviewBuilder::new(EMBEDDED_WEB_PLAYER_LABEL, WebviewUrl::External(parsed_url))
+        .on_navigation(is_allowed_web_player_nav);
+
+    main_window
+        .add_child(
+            builder,
+            LogicalPosition::new(safe_x, safe_y),
+            LogicalSize::new(safe_w, safe_h),
+        )
+        .map_err(|e| format!("Could not embed web player inside Soundroom: {e}"))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn update_embedded_web_player_bounds(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+) -> Result<(), String> {
+    if let Some(webview) = app.get_webview(EMBEDDED_WEB_PLAYER_LABEL) {
+        if !visible || width < 40.0 || height < 40.0 {
+            let _ = webview.hide();
+            return Ok(());
+        }
+        let safe_x = if x.is_finite() { x.max(0.0) } else { 0.0 };
+        let safe_y = if y.is_finite() { y.max(0.0) } else { 0.0 };
+        let safe_w = if width.is_finite() { width.max(40.0) } else { 640.0 };
+        let safe_h = if height.is_finite() { height.max(40.0) } else { 360.0 };
+        let _ = webview.set_position(LogicalPosition::new(safe_x, safe_y));
+        let _ = webview.set_size(LogicalSize::new(safe_w, safe_h));
+        let _ = webview.show();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_embedded_web_player(app: AppHandle) -> Result<(), String> {
+    if let Some(webview) = app.get_webview(EMBEDDED_WEB_PLAYER_LABEL) {
+        let _ = webview.hide();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn close_embedded_web_player(app: AppHandle) -> Result<(), String> {
+    if let Some(webview) = app.get_webview(EMBEDDED_WEB_PLAYER_LABEL) {
+        let _ = webview.close();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_mini_web_player(
     app: AppHandle,
     service_id: String,
     always_on_top: Option<bool>,
@@ -397,16 +499,16 @@ fn open_mini_web_player(
         .parse()
         .map_err(|e| format!("Invalid service URL: {e}"))?;
 
-    // Child window label "mini-player-*" is intentionally outside capabilities/default.json
-    // ("windows": ["main"]), so external websites have zero access to Tauri IPC commands.
+    // Must run in an async command on Windows so WebView2 initialization never deadlocks the UI thread.
     WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed_url))
         .title(title)
-        .inner_size(460.0, 720.0)
-        .min_inner_size(360.0, 480.0)
+        .inner_size(980.0, 680.0)
+        .min_inner_size(400.0, 500.0)
         .resizable(true)
         .decorations(true)
+        .focused(true)
         .always_on_top(pinned)
-        .on_navigation(|nav_url| nav_url.scheme() == "https")
+        .on_navigation(is_allowed_web_player_nav)
         .build()
         .map_err(|e| format!("Could not open Mini Web Player window: {e}"))?;
 
@@ -465,6 +567,10 @@ fn main() {
             window_toggle_maximize,
             window_is_maximized,
             window_close,
+            open_embedded_web_player,
+            update_embedded_web_player_bounds,
+            hide_embedded_web_player,
+            close_embedded_web_player,
             open_mini_web_player,
             set_mini_web_player_always_on_top,
             close_mini_web_player,

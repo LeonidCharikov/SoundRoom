@@ -332,6 +332,32 @@ const CURATED_FALLBACK_STATIONS: RadioStation[] = [
     bitrate: 256,
     votes: 8900,
   },
+  {
+    id: 'curated-retrofm-ru',
+    name: 'Retro FM',
+    streamUrl: 'https://retroserver.streamr.ru:8043/retro256.mp3',
+    homepageUrl: 'https://retrofm.ru/',
+    faviconUrl: null,
+    countryCode: 'RU',
+    countryName: 'Russia',
+    tags: ['pop', 'rock', 'chill'],
+    codec: 'MP3',
+    bitrate: 256,
+    votes: 8100,
+  },
+  {
+    id: 'curated-nashe-ru',
+    name: 'Nashe Radio',
+    streamUrl: 'https://nashe1.hostingradio.ru/nashe-128.mp3',
+    homepageUrl: 'https://www.nashe.ru/',
+    faviconUrl: null,
+    countryCode: 'RU',
+    countryName: 'Russia',
+    tags: ['rock', 'indie'],
+    codec: 'MP3',
+    bitrate: 128,
+    votes: 7600,
+  },
 ];
 
 const RADIO_BROWSER_MIRRORS = [
@@ -474,23 +500,32 @@ function filterFallbackStations(params: {
 async function fetchRadioBrowserMirror(queryString: string): Promise<RadioStation[]> {
   const invoke = getTauriInvoke();
 
+  const fetchDirect = async (url: string): Promise<string | null> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 7000);
+    try {
+      const resp = await fetch(url, { signal: controller.signal });
+      if (!resp.ok) return null;
+      return await resp.text();
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
   for (const mirror of RADIO_BROWSER_MIRRORS) {
     const url = `${mirror}/json/stations/search?${queryString}`;
     try {
-      let text: string;
+      let text: string | null = null;
       if (invoke) {
-        text = await invoke<string>('proxy_http_get', { url });
-      } else {
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), 7000);
         try {
-          const resp = await fetch(url, { signal: controller.signal });
-          if (!resp.ok) continue;
-          text = await resp.text();
-        } finally {
-          window.clearTimeout(timer);
+          text = await invoke<string>('proxy_http_get', { url });
+        } catch {
+          text = await fetchDirect(url);
         }
+      } else {
+        text = await fetchDirect(url);
       }
+      if (!text) continue;
       const parsed = JSON.parse(text) as RawRadioBrowserStation[];
       if (Array.isArray(parsed)) {
         return mapRawRadioStations(parsed);
@@ -561,11 +596,10 @@ export async function searchRadioStations(options: {
 }
 
 export function radioStationToDraft(station: RadioStation): ResolvedMediaDraft {
-  const flag = station.countryCode ? `${countryCodeToFlag(station.countryCode)} ` : '';
   const genreLabel = station.tags[0]
     ? station.tags[0].charAt(0).toUpperCase() + station.tags[0].slice(1)
     : 'Live Radio';
-  const subtitleParts = [`${flag}${station.countryName}`.trim(), genreLabel];
+  const subtitleParts = [station.countryName.trim(), genreLabel].filter(Boolean);
   if (station.bitrate > 0) {
     subtitleParts.push(`${station.bitrate} kbps`);
   }

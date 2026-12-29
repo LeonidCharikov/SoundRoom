@@ -126,3 +126,55 @@ export async function listOpenMiniWebPlayers(): Promise<MiniPlayerServiceId[]> {
     return [];
   }
 }
+
+export interface EmbeddedWebPlayerBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export async function openEmbeddedWebPlayer(
+  serviceId: MiniPlayerServiceId,
+  bounds: EmbeddedWebPlayerBounds,
+): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    throw new Error('Embedded in-app web players require the Soundroom desktop app.');
+  }
+  await invoke('open_embedded_web_player', {
+    serviceId,
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+  });
+}
+
+export async function updateEmbeddedWebPlayerBounds(
+  bounds: EmbeddedWebPlayerBounds,
+  visible: boolean,
+): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('update_embedded_web_player_bounds', {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    visible,
+  });
+}
+
+export async function hideEmbeddedWebPlayer(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('hide_embedded_web_player');
+}
+
+export async function closeEmbeddedWebPlayer(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  await invoke('close_embedded_web_player');
+}
+
