@@ -51,6 +51,7 @@ interface UseRoomSocketOptions {
   userAvatar: string | null;
   spotifyConnected: boolean;
   serverBaseUrl?: string;
+  connectNonce?: number;
 }
 
 function getStoredHostToken(roomCode: string): string | undefined {
@@ -83,10 +84,12 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     userAvatar,
     spotifyConnected,
     serverBaseUrl,
+    connectNonce = 0,
   } = options;
 
   const [roomState, setRoomState] = useState<RoomState | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
+  const [connectionDetail, setConnectionDetail] = useState<string | null>(null);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [reactions, setReactions] = useState<RoomReaction[]>([]);
   const [socketError, setSocketError] = useState<string | null>(null);
@@ -97,6 +100,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   const p2pRef = useRef<P2pTransportHandle | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
+  const joinRetryTimerRef = useRef<number | null>(null);
   const attemptRef = useRef(0);
   const blockedRef = useRef(false);
   const passcodeRef = useRef<string | undefined>(initialPasscode ?? undefined);
@@ -152,6 +156,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     if (!roomCode) {
       setRoomState(null);
       setConnectionState('disconnected');
+      setConnectionDetail(null);
       setSocketError(null);
       setPendingRequests([]);
       setJoinGate(null);
@@ -166,6 +171,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     setJoinGate(null);
     setPendingRequests([]);
     setRoomState(null);
+    setConnectionDetail('Connecting to room...');
 
     passcodeRef.current = latestProfileRef.current.initialPasscode ?? undefined;
     const resolvedHostToken =
@@ -174,6 +180,13 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
     if (resolvedHostToken) {
       saveStoredHostToken(roomCode, resolvedHostToken);
     }
+
+    const clearJoinRetryTimer = () => {
+      if (joinRetryTimerRef.current !== null) {
+        window.clearInterval(joinRetryTimerRef.current);
+        joinRetryTimerRef.current = null;
+      }
+    };
 
     const cleanupTimers = () => {
       if (reconnectTimerRef.current !== null) {
@@ -184,6 +197,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         window.clearInterval(pingTimerRef.current);
         pingTimerRef.current = null;
       }
+      clearJoinRetryTimer();
     };
 
     let p2pFallbackStarted = false;
@@ -204,9 +218,33 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       setConnectionState('connecting');
+      setConnectionDetail(
+        role === 'host' ? 'Opening peer-hosted room...' : `Connecting to room ${roomCode} host...`,
+      );
       setSocketError(null);
       setJoinGate(null);
       const profile = latestProfileRef.current;
+
+      const sendP2pJoinHandshake = () => {
+        const currentProfile = latestProfileRef.current;
+        // Keep the initial P2P room:join packet tiny and unchunked so DataChannel
+        // handshakes never stall on large avatar payloads; full avatar syncs via user:update right after admission.
+        const compactAvatar =
+          currentProfile.userAvatar && currentProfile.userAvatar.length <= 4000
+            ? currentProfile.userAvatar
+            : null;
+        p2pRef.current?.send({
+          type: 'room:join',
+          roomCode,
+          roomName: currentProfile.roomName,
+          isPublic: currentProfile.isPublic,
+          userId: currentProfile.userId,
+          userName: currentProfile.userName,
+          avatarUrl: compactAvatar,
+          spotifyConnected: currentProfile.spotifyConnected,
+          passcode: passcodeRef.current,
+        });
+      };
 
       const callbacks = {
         onOpen: () => {
@@ -214,22 +252,34 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
           setConnectionState('connected');
           setSocketError(null);
 
-          const currentProfile = latestProfileRef.current;
-          p2pRef.current?.send({
-            type: 'room:join',
-            roomCode,
-            roomName: currentProfile.roomName,
-            isPublic: currentProfile.isPublic,
-            userId: currentProfile.userId,
-            userName: currentProfile.userName,
-            avatarUrl: currentProfile.userAvatar,
-            spotifyConnected: currentProfile.spotifyConnected,
-            passcode: passcodeRef.current,
-          });
+          sendP2pJoinHandshake();
           p2pRef.current?.send({
             type: 'sync:ping',
             clientTimeMs: Date.now(),
           });
+
+          // Retry room:join handshake briefly if the host DataChannel missed the initial frame
+          if (role === 'join') {
+            let joinRetries = 0;
+            clearJoinRetryTimer();
+            joinRetryTimerRef.current = window.setInterval(() => {
+              if (cancelled || admittedOnce || sawExplicitGate) {
+                clearJoinRetryTimer();
+                return;
+              }
+              joinRetries += 1;
+              if (joinRetries > 6) {
+                clearJoinRetryTimer();
+                setJoinGate({
+                  kind: 'rejected',
+                  reason: 'not_found',
+                  message: `Connected to peer for room ${roomCode}, but the host did not respond. Ask the host to reopen the room and try again.`,
+                });
+                return;
+              }
+              sendP2pJoinHandshake();
+            }, 1500);
+          }
 
           pingTimerRef.current = window.setInterval(() => {
             p2pRef.current?.send({
@@ -239,6 +289,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
           }, 15_000);
         },
         onMessage: handleServerMessage,
+        onStatus: (status: string) => {
+          if (cancelled) return;
+          setConnectionDetail(status);
+        },
         onClose: (reason?: string) => {
           cleanupTimers();
           if (cancelled) return;
@@ -295,7 +349,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:auth_required') {
+        clearJoinRetryTimer();
         sawExplicitGate = true;
+        setConnectionDetail(null);
         setRoomState(null);
         setJoinGate({
           kind: 'passcode',
@@ -306,7 +362,9 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:waiting_approval') {
+        clearJoinRetryTimer();
         sawExplicitGate = true;
+        setConnectionDetail(null);
         setRoomState(null);
         setJoinGate({
           kind: 'waiting',
@@ -316,6 +374,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:rejected') {
+        clearJoinRetryTimer();
         // If joining via web/relay server and the room doesn't exist there, automatically
         // fall back to Peer-Hosted P2P so Web users can join Desktop-hosted rooms seamlessly.
         if (
@@ -331,6 +390,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         }
         sawExplicitGate = true;
         blockedRef.current = true;
+        setConnectionDetail(null);
         setRoomState(null);
         setJoinGate({
           kind: 'rejected',
@@ -341,8 +401,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:kicked') {
+        clearJoinRetryTimer();
         sawExplicitGate = true;
         blockedRef.current = true;
+        setConnectionDetail(null);
         setRoomState(null);
         setJoinGate({
           kind: 'rejected',
@@ -358,8 +420,10 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
       }
 
       if (msg.type === 'room:state') {
+        clearJoinRetryTimer();
         admittedOnce = true;
         sawExplicitGate = false;
+        setConnectionDetail(null);
         setJoinGate(null);
         setClockOffsetMs(msg.state.serverTimeMs - Date.now());
         setRoomState(msg.state);
@@ -587,7 +651,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
         p2pRef.current = null;
       }
     };
-  }, [roomCode, p2pRole, serverBaseUrl]);
+  }, [roomCode, p2pRole, serverBaseUrl, connectNonce]);
 
   useEffect(() => {
     if (connectionState !== 'connected' || !roomState) return;
@@ -712,6 +776,7 @@ export function useRoomSocket(options: UseRoomSocketOptions) {
   return {
     roomState,
     connectionState,
+    connectionDetail,
     clockOffsetMs,
     reactions,
     socketError,

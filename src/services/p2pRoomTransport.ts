@@ -1,4 +1,5 @@
 import Peer, { type DataConnection } from 'peerjs';
+import { getRtcConfig } from '../lib/iceConfig';
 import { sanitizeAvatarDataUrl } from '../lib/platformMeta';
 import {
   ALLOWED_REACTIONS,
@@ -184,6 +185,7 @@ export interface P2pTransportCallbacks {
   onMessage: (message: ServerWsMessage) => void;
   onClose: (reason?: string) => void;
   onError: (message: string) => void;
+  onStatus?: (status: string) => void;
 }
 
 export interface P2pTransportHandle {
@@ -678,6 +680,16 @@ export function createP2pHostRoom(
         return;
       }
 
+      const existingClient = clientsByPeerKey.get(peerKey);
+      if (existingClient) {
+        existingClient.userName = cleanName;
+        if (safeAvatar) existingClient.avatarUrl = safeAvatar;
+        existingClient.spotifyConnected = Boolean(msg.spotifyConnected);
+        existingClient.conn = conn;
+        sendToClient(existingClient, { type: 'room:state', state: buildRoomState() });
+        return;
+      }
+
       const client: PeerClientRecord = {
         peerKey,
         userId: safeUserId,
@@ -1115,31 +1127,46 @@ export function createP2pHostRoom(
     debug: 0,
     secure: true,
     pingInterval: 5000,
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        {
-          urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
-          username: 'peerjs',
-          credential: 'peerjsp',
-        },
-      ],
-    },
+    config: getRtcConfig(),
   };
 
+  callbacks.onStatus?.('Opening peer-hosted room...');
   const peer = new Peer(`${PEER_PREFIX}${normalizedCode}`, peerOptions);
+  let hostReconnectTimer: number | null = null;
+
+  const clearHostReconnectTimer = () => {
+    if (hostReconnectTimer !== null) {
+      window.clearTimeout(hostReconnectTimer);
+      hostReconnectTimer = null;
+    }
+  };
+
+  const scheduleHostReconnect = () => {
+    if (closed || peer.destroyed || hostReconnectTimer !== null) return;
+    hostReconnectTimer = window.setTimeout(() => {
+      hostReconnectTimer = null;
+      if (closed || peer.destroyed || !peer.disconnected) return;
+      try {
+        peer.reconnect();
+      } catch {
+        // Retry again if signaling is momentarily offline
+      }
+      if (peer.disconnected) {
+        scheduleHostReconnect();
+      }
+    }, 3000);
+  };
 
   peer.on('open', () => {
     if (closed) return;
+    clearHostReconnectTimer();
     callbacks.onOpen();
   });
 
   peer.on('connection', (conn) => {
     const peerKey = conn.peer;
     if (bannedPeerKeys.has(peerKey)) {
-      conn.on('open', () => {
+      const rejectBanned = () => {
         deliverOnConn(conn, {
           type: 'room:rejected',
           roomCode: normalizedCode,
@@ -1147,7 +1174,9 @@ export function createP2pHostRoom(
           message: 'You have been banned from this room by the host.',
         });
         closeConnSoon(conn);
-      });
+      };
+      if (conn.open) rejectBanned();
+      else conn.on('open', rejectBanned);
       return;
     }
 
@@ -1155,14 +1184,19 @@ export function createP2pHostRoom(
       handleClientMessage(peerKey, conn, msg);
     });
 
-    conn.on('open', () => {
+    const flushPendingOutbound = () => {
       const queued = pendingOutboundByConn.get(conn);
       if (!queued || queued.length === 0) return;
       pendingOutboundByConn.delete(conn);
       for (const msg of queued) {
         deliverOnConn(conn, msg);
       }
-    });
+    };
+
+    conn.on('open', flushPendingOutbound);
+    if (conn.open) {
+      flushPendingOutbound();
+    }
 
     conn.on('data', (raw) => {
       receivePacket(raw);
@@ -1208,7 +1242,12 @@ export function createP2pHostRoom(
 
   peer.on('disconnected', () => {
     if (!closed && !peer.destroyed) {
-      peer.reconnect();
+      try {
+        peer.reconnect();
+      } catch {
+        // Ignore immediate reconnect errors
+      }
+      scheduleHostReconnect();
     }
   });
 
@@ -1230,6 +1269,7 @@ export function createP2pHostRoom(
     },
     close: () => {
       if (closed) return;
+      clearHostReconnectTimer();
       persistSnapshot();
       closed = true;
       for (const client of clientsByPeerKey.values()) {
@@ -1253,22 +1293,13 @@ export function joinP2pHostedRoom(
   callbacks: P2pTransportCallbacks,
 ): P2pTransportHandle {
   const normalizedCode = roomCode.trim().toUpperCase();
+  callbacks.onStatus?.('Connecting to peer signaling service...');
+
   const peer = new Peer({
     debug: 0,
     secure: true,
     pingInterval: 5000,
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        {
-          urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
-          username: 'peerjs',
-          credential: 'peerjsp',
-        },
-      ],
-    },
+    config: getRtcConfig(),
   });
   let conn: DataConnection | null = null;
   let closed = false;
@@ -1289,29 +1320,85 @@ export function joinP2pHostedRoom(
     }
   };
 
+  const failAndClose = (message: string, reason: string) => {
+    if (closed) return;
+    clearTimers();
+    callbacks.onError(message);
+    callbacks.onClose(reason);
+  };
+
+  const scheduleNextAttempt = (delayMs: number, fallbackMessage: string, fallbackReason: string) => {
+    if (closed || openedOnce) return;
+    clearTimers();
+    if (attempt < 3) {
+      callbacks.onStatus?.(`Retrying peer connection (${attempt + 1}/3)...`);
+      retryTimer = window.setTimeout(dialHost, delayMs);
+      return;
+    }
+    failAndClose(fallbackMessage, fallbackReason);
+  };
+
   const dialHost = () => {
     if (closed || peer.destroyed) return;
     clearTimers();
+
+    if (peer.disconnected) {
+      try {
+        peer.reconnect();
+      } catch {
+        // Ignore transient reconnect errors
+      }
+    }
+
     attempt += 1;
+    callbacks.onStatus?.(
+      attempt === 1
+        ? `Connecting to room ${normalizedCode} host...`
+        : `Negotiating peer connection (${attempt}/3)...`,
+    );
 
     connectTimeout = window.setTimeout(() => {
       if (!openedOnce && !closed) {
-        if (attempt < 3) {
+        try {
           conn?.close();
-          dialHost();
-          return;
+        } catch {
+          // Ignore close errors
         }
-        callbacks.onError(
-          `Could not connect to room ${normalizedCode}. Make sure both users are on the latest Soundroom version and the host's room is open.`,
+        scheduleNextAttempt(
+          600,
+          `Could not connect to room ${normalizedCode}. Make sure both users are on the latest Soundroom version, both use Peer Hosted mode, and the host's room is open.`,
+          'timeout',
         );
-        callbacks.onClose('timeout');
       }
-    }, 8_000);
+    }, 14_000);
 
-    conn = peer.connect(`${PEER_PREFIX}${normalizedCode}`, {
+    const nextConn = peer.connect(`${PEER_PREFIX}${normalizedCode}`, {
       reliable: true,
       serialization: 'json',
     });
+    conn = nextConn;
+
+    // Monitor underlying WebRTC ICE state so failed NAT traversal retries immediately
+    const pc = nextConn.peerConnection;
+    if (pc) {
+      const handleIceFailure = () => {
+        if (closed || openedOnce || conn !== nextConn) return;
+        if (pc.iceConnectionState === 'failed' || pc.connectionState === 'failed') {
+          try {
+            nextConn.close();
+          } catch {
+            // Ignore close errors
+          }
+          scheduleNextAttempt(
+            1000,
+            `Direct peer connection to room ${normalizedCode} was blocked by a network firewall/NAT. Try clicking Retry or use a shared Relay Server in Hosting settings.`,
+            'ice-failed',
+          );
+        }
+      };
+      pc.addEventListener('iceconnectionstatechange', handleIceFailure);
+      pc.addEventListener('connectionstatechange', handleIceFailure);
+    }
 
     const receivePacket = createPacketReceiver<ServerWsMessage>((msg) => {
       if (closed) return;
@@ -1321,19 +1408,21 @@ export function joinP2pHostedRoom(
       callbacks.onMessage(msg);
     });
 
-    conn.on('open', () => {
-      if (closed) return;
+    nextConn.on('open', () => {
+      if (closed || conn !== nextConn) return;
       openedOnce = true;
       clearTimers();
+      callbacks.onStatus?.('Joining room...');
       callbacks.onOpen();
     });
 
-    conn.on('data', (raw) => {
-      if (closed) return;
+    nextConn.on('data', (raw) => {
+      if (closed || conn !== nextConn) return;
       receivePacket(raw);
     });
 
-    conn.on('close', () => {
+    nextConn.on('close', () => {
+      if (conn !== nextConn) return;
       clearTimers();
       if (!closed && openedOnce) {
         if (!rejectedOrKicked) {
@@ -1343,9 +1432,17 @@ export function joinP2pHostedRoom(
       }
     });
 
-    conn.on('error', () => {
-      if (closed || conn?.open) return;
+    nextConn.on('error', () => {
+      if (closed || conn !== nextConn || nextConn.open) return;
       clearTimers();
+      if (!openedOnce) {
+        scheduleNextAttempt(
+          1000,
+          `Could not connect to room ${normalizedCode} host.`,
+          'error',
+        );
+        return;
+      }
       if (!rejectedOrKicked) {
         callbacks.onError(`Lost connection to room ${normalizedCode} host.`);
       }
@@ -1358,20 +1455,31 @@ export function joinP2pHostedRoom(
     dialHost();
   });
 
+  peer.on('disconnected', () => {
+    if (!closed && !openedOnce && !peer.destroyed) {
+      try {
+        peer.reconnect();
+      } catch {
+        // Ignore transient reconnect errors
+      }
+    }
+  });
+
   peer.on('error', (err) => {
     if (closed) return;
     const rawMsg = err instanceof Error ? err.message : String(err);
     if (!openedOnce && attempt < 3 && rawMsg.includes('Could not connect to peer')) {
-      clearTimers();
-      retryTimer = window.setTimeout(dialHost, 1800);
+      scheduleNextAttempt(
+        1800,
+        `Room ${normalizedCode} was not found. Make sure both users are on the latest Soundroom version and the host's room is open.`,
+        'peer-error',
+      );
       return;
     }
-    clearTimers();
     const friendly = rawMsg.includes('Could not connect to peer')
       ? `Room ${normalizedCode} was not found. Make sure both users are on the latest Soundroom version and the host's room is open.`
       : rawMsg;
-    callbacks.onError(friendly);
-    callbacks.onClose('peer-error');
+    failAndClose(friendly, 'peer-error');
   });
 
   return {

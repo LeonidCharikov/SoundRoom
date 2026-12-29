@@ -207,7 +207,7 @@ export function DesktopHomeView({
               </p>
               <p className="text-xs text-[#9CA3AF]">
                 {p2pHostMode
-                  ? 'Host a room directly from your computer and share the 6-character code, or enter a friend’s code above to join peer-to-peer.'
+                  ? 'Host a room directly from your computer and share the 8-character code, or enter a friend’s code above to join peer-to-peer.'
                   : 'Start a new listening room to stream desktop audio or sync a shared queue.'}
               </p>
               <button

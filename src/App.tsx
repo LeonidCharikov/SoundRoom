@@ -109,6 +109,7 @@ export default function App() {
   const [displayPos, setDisplayPos] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [resyncNonce, setResyncNonce] = useState(0);
+  const [connectNonce, setConnectNonce] = useState(0);
 
   const addMediaInputRef = useRef<HTMLInputElement | null>(null);
   const spotifyAuth = useSpotifyAuth();
@@ -164,6 +165,7 @@ export default function App() {
   const {
     roomState,
     connectionState,
+    connectionDetail,
     clockOffsetMs,
     reactions,
     socketError,
@@ -197,6 +199,7 @@ export default function App() {
     userAvatar,
     spotifyConnected: spotifyAuth.status.connected,
     serverBaseUrl,
+    connectNonce,
   });
 
   const webrtc = useWebRTCStream({
@@ -277,23 +280,16 @@ export default function App() {
       }
       setPasscodeInput('');
 
-      // If user re-enters their own last hosted room code manually, restore host role automatically
-      const matchingLastHost =
-        !meta?.p2pRole && lastRoom && lastRoom.code === normalized && lastRoom.p2pRole === 'host';
-      const resolvedMeta = matchingLastHost
-        ? {
-            ...meta,
-            name: meta?.name ?? lastRoom.name,
-            isPublic: meta?.isPublic ?? lastRoom.isPublic,
-            p2pRole: 'host' as const,
-          }
-        : meta;
+      // Manual room-code joins MUST always join as guest; only explicit room creation
+      // or clicking "Reopen Room" (handleRejoinLastRoom) sets p2pRole: 'host'.
+      const resolvedRole: 'host' | 'join' = meta?.p2pRole === 'host' ? 'host' : 'join';
+      const resolvedMeta = meta ? { ...meta, p2pRole: resolvedRole } : undefined;
 
       const record: LastRoomRecord = {
         code: normalized,
         name: (resolvedMeta?.name || (lastRoom?.code === normalized ? lastRoom.name : '') || `Room ${normalized}`).trim(),
         isPublic: resolvedMeta?.isPublic ?? false,
-        p2pRole: resolvedMeta?.p2pRole ?? 'join',
+        p2pRole: resolvedRole,
         updatedAtMs: Date.now(),
       };
       setLastRoom(record);
@@ -301,6 +297,7 @@ export default function App() {
 
       setPendingRoomMeta(resolvedMeta);
       setActiveRoomCode(normalized);
+      setConnectNonce((n) => n + 1);
       setGuideOpen(false);
       setMobileNavOpen(false);
     },
@@ -752,7 +749,18 @@ export default function App() {
               )}
 
               {joinGate.kind !== 'passcode' && (
-                <div className="pt-1">
+                <div className="pt-1 flex items-center justify-center gap-2">
+                  {joinGate.kind === 'rejected' &&
+                    joinGate.reason !== 'banned' &&
+                    joinGate.reason !== 'kicked' && (
+                      <button
+                        type="button"
+                        onClick={() => setConnectNonce((n) => n + 1)}
+                        className="px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
+                      >
+                        Try Again
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={handleSelectHome}
@@ -762,6 +770,48 @@ export default function App() {
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        ) : !roomState ? (
+          <div className="flex-1 min-w-0 h-full flex items-center justify-center p-6 bg-[#0F1116]">
+            <div className="w-full max-w-md bg-[#14171F] border border-white/[0.1] rounded-xl p-6 space-y-4 text-center">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-[#0B0C10] border border-white/[0.08] flex items-center justify-center">
+                <Loader2 className="w-5 h-5 text-[#F97316] animate-spin" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-white">
+                  {pendingRoomMeta?.p2pRole === 'host'
+                    ? `Opening Room · ${activeRoomCode}`
+                    : `Connecting to Room · ${activeRoomCode}`}
+                </h2>
+                <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                  {connectionDetail ||
+                    (pendingRoomMeta?.p2pRole === 'host'
+                      ? 'Registering peer-hosted room...'
+                      : 'Establishing connection with room host...')}
+                </p>
+                {socketError && (
+                  <p role="alert" className="text-xs text-[#FCA5A5] pt-1">
+                    {socketError}
+                  </p>
+                )}
+              </div>
+              <div className="pt-1 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConnectNonce((n) => n + 1)}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#1D202A] hover:bg-[#272B38] border border-white/[0.08] rounded-lg transition-colors"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelectHome}
+                  className="px-4 py-2 text-xs font-medium text-[#9CA3AF] hover:text-white bg-[#14161C] hover:bg-[#1D202A] border border-white/[0.07] rounded-lg transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -976,7 +1026,7 @@ export default function App() {
       </div>
 
       {/* Persistent Full-Width Desktop Transport Dock */}
-      {activeRoomCode && !joinGate && (
+      {activeRoomCode && !joinGate && roomState && (
         <DesktopPlayerDock
           track={currentTrack}
           liveStream={roomState?.liveStream ?? null}

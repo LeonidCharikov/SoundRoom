@@ -1,19 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getRtcConfig } from '../lib/iceConfig';
 import type { ClientWsMessage, LiveStreamInfo } from '../types';
 import type { WebRtcIncomingSignal } from './useRoomSocket';
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    {
-      urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
-      username: 'peerjs',
-      credential: 'peerjsp',
-    },
-  ],
-};
+const RTC_CONFIG: RTCConfiguration = getRtcConfig();
 
 export type BroadcastCaptureMode = 'display_audio' | 'audio_input';
 
