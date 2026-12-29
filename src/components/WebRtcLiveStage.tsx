@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Radio, RefreshCw, Square, Volume2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Radio, RefreshCw, Square, Volume2 } from 'lucide-react';
 import { STAGE_AMBIENT_IMAGE } from '../lib/platformMeta';
 import type { LiveStreamInfo, RoomReaction } from '../types';
 
@@ -31,6 +31,7 @@ export function WebRtcLiveStage({
   onReconnect,
 }: WebRtcLiveStageProps) {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -93,19 +94,19 @@ export function WebRtcLiveStage({
         const h = canvas.height;
         ctx.clearRect(0, 0, w, h);
 
-        const barCount = 24;
-        const gap = 6;
+        const barCount = expanded ? 24 : 16;
+        const gap = expanded ? 6 : 4;
         const barWidth = (w - gap * (barCount - 1)) / barCount;
 
         for (let i = 0; i < barCount; i += 1) {
           const val = bins[i] ?? 0;
-          const barHeight = Math.max(6, (val / 255) * h);
+          const barHeight = Math.max(4, (val / 255) * h);
           const x = i * (barWidth + gap);
           const y = h - barHeight;
           ctx.fillStyle = i % 3 === 0 ? '#FB923C' : '#F97316';
-          ctx.globalAlpha = 0.35 + (val / 255) * 0.65;
+          ctx.globalAlpha = 0.4 + (val / 255) * 0.6;
           ctx.beginPath();
-          ctx.roundRect(x, y, barWidth, barHeight, 3);
+          ctx.roundRect(x, y, barWidth, barHeight, 2);
           ctx.fill();
         }
         ctx.globalAlpha = 1;
@@ -121,7 +122,7 @@ export function WebRtcLiveStage({
       if (rafId) window.cancelAnimationFrame(rafId);
       if (audioCtx) audioCtx.close().catch(() => {});
     };
-  }, [activeStream, hasActiveVideo]);
+  }, [activeStream, hasActiveVideo, expanded]);
 
   const handleUnlockAudio = () => {
     setAutoplayBlocked(false);
@@ -137,32 +138,121 @@ export function WebRtcLiveStage({
     }
   };
 
+  const statusText = isBroadcasting
+    ? `${connectedListenerCount} tuned in · Audio only`
+    : peerStatus === 'connected'
+      ? 'P2P Connected · Live stereo'
+      : peerStatus === 'failed'
+        ? 'Connection failed'
+        : 'Connecting...';
+
   return (
-    <section className="flex flex-col bg-[#14171F] border border-white/[0.08] rounded-xl overflow-hidden">
-      <div className="flex items-center justify-between gap-4 px-4 py-2.5 border-b border-white/[0.07] bg-[#111319]">
-        <div className="flex items-center gap-2 text-xs text-[#9CA3AF] min-w-0">
-          <Radio className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
-          <span className="font-semibold text-white truncate">{liveStream.sourceLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate">By {liveStream.streamerName}</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums whitespace-nowrap text-[#FB923C]">
-            {isBroadcasting
-              ? `${connectedListenerCount} tuned in`
-              : peerStatus === 'connected'
-                ? 'P2P Connected'
-                : peerStatus === 'failed'
-                  ? 'Connection failed'
-                  : 'Connecting...'}
-          </span>
+    <section className="relative flex flex-col bg-[var(--sr-bg-panel)] border border-[var(--sr-border)] rounded-xl overflow-hidden shrink-0">
+      <audio ref={audioRef} autoPlay playsInline className="hidden" />
+
+      {/* Expanded Viewport */}
+      {expanded && (
+        <div className="relative w-full aspect-video max-h-[42vh] bg-[#090A0D] overflow-hidden border-b border-[var(--sr-border)]">
+          {hasActiveVideo ? (
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted={isBroadcasting || muted}
+              className="w-full h-full object-contain bg-black"
+            />
+          ) : (
+            <div className="relative w-full h-full flex flex-col items-center justify-center p-6">
+              <img
+                src={STAGE_AMBIENT_IMAGE}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-30"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
+              <div className="relative z-10 flex flex-col items-center text-center max-w-md w-full gap-4">
+                <canvas
+                  ref={canvasRef}
+                  width={384}
+                  height={88}
+                  className="w-full max-w-[384px] h-22"
+                />
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-white">
+                    {isBroadcasting
+                      ? 'Streaming desktop stereo audio live (Audio Only)'
+                      : peerStatus === 'connected'
+                        ? `Listening live to ${liveStream.streamerName}`
+                        : 'Establishing direct WebRTC audio link...'}
+                  </p>
+                  <p className="text-xs text-[#9CA3AF]">
+                    {isBroadcasting
+                      ? 'Screen video is dropped automatically · Local monitor muted.'
+                      : 'Direct low-latency peer-to-peer stereo stream (~128 kbps).'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Compact Live Audio Banner (default ~84px) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 min-h-[84px]">
+        <div className="flex items-center gap-3.5 min-w-0 flex-1">
+          <div className="w-14 h-14 rounded-lg bg-[var(--sr-accent-soft)] border border-[var(--sr-accent)]/35 flex items-center justify-center shrink-0">
+            <Radio className="w-6 h-6 text-[var(--sr-accent)]" />
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="text-sm font-semibold text-[var(--sr-text-primary)] truncate">
+                {liveStream.sourceLabel}
+              </h3>
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--sr-accent-text)] shrink-0">
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--sr-accent)]"
+                  aria-hidden="true"
+                />
+                <span>LIVE</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--sr-text-muted)] mt-0.5">
+              <span className="truncate">By {liveStream.streamerName}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums text-[var(--sr-text-secondary)]">
+                {statusText}
+              </span>
+            </div>
+          </div>
+
+          {!expanded && !hasActiveVideo && (
+            <canvas
+              ref={canvasRef}
+              width={132}
+              height={36}
+              className="hidden sm:block w-[132px] h-9 shrink-0"
+            />
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {autoplayBlocked && !isBroadcasting && (
+            <button
+              type="button"
+              onClick={handleUnlockAudio}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-md transition-colors whitespace-nowrap"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              <span>Listen Live</span>
+            </button>
+          )}
+
           {isBroadcasting ? (
             <button
               type="button"
               onClick={onStopBroadcast}
-              className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold text-white bg-[#DC2626] hover:bg-[#EF4444] rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#EF4444] rounded-md transition-colors whitespace-nowrap"
             >
               <Square className="w-3 h-3 fill-current" />
               <span>Stop</span>
@@ -171,82 +261,51 @@ export function WebRtcLiveStage({
             <button
               type="button"
               onClick={onReconnect}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap"
             >
-              <RefreshCw className="w-3 h-3" />
+              <RefreshCw className="w-3.5 h-3.5" />
               <span>Reconnect</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap"
+          >
+            {expanded ? (
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>Compact</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>Expand</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      <div className="relative w-full aspect-video max-h-[52vh] bg-[#090A0D] overflow-hidden">
-        {hasActiveVideo ? (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted={isBroadcasting || muted}
-            className="w-full h-full object-contain bg-black"
-          />
-        ) : (
-          <div className="relative w-full h-full flex flex-col items-center justify-center p-6">
-            <img
-              src={STAGE_AMBIENT_IMAGE}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-30"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
-            <div className="relative z-10 flex flex-col items-center text-center max-w-md w-full gap-4">
-              <canvas ref={canvasRef} width={384} height={88} className="w-full max-w-[384px] h-22" />
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-white">
-                  {isBroadcasting
-                    ? 'Streaming desktop stereo audio live'
-                    : peerStatus === 'connected'
-                      ? `Listening live to ${liveStream.streamerName}`
-                      : 'Establishing direct WebRTC audio link...'}
-                </p>
-                <p className="text-xs text-[#9CA3AF]">
-                  {isBroadcasting
-                    ? 'Local monitor is muted automatically to prevent echo.'
-                    : 'Direct low-latency peer-to-peer stereo stream.'}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <audio ref={audioRef} autoPlay playsInline className="hidden" />
-
-        {autoplayBlocked && !isBroadcasting && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090A0D]/80 backdrop-blur-sm">
-            <button
-              type="button"
-              onClick={handleUnlockAudio}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
-            >
-              <Volume2 className="w-4 h-4" />
-              <span>Listen to Live WebRTC Audio</span>
-            </button>
-          </div>
-        )}
-
-        <div className="pointer-events-none absolute right-4 bottom-3 z-30 flex flex-col items-end gap-1.5">
+      {reactions.length > 0 && (
+        <div className="pointer-events-none absolute right-4 bottom-2 z-30 flex flex-col items-end gap-1">
           {reactions.map((rx) => (
             <div
               key={rx.id}
-              className="animate-reaction flex items-center gap-1.5 text-sm font-medium text-white drop-shadow"
+              className="animate-reaction flex items-center gap-1.5 text-sm font-medium drop-shadow"
             >
-              <span className="text-xl" aria-hidden="true">
+              <span className="text-lg" aria-hidden="true">
                 {rx.emoji}
               </span>
-              <span className="text-xs text-white/80">{rx.userName}</span>
+              <span className="text-xs text-[var(--sr-text-primary)] bg-[var(--sr-bg-panel)]/90 px-1.5 py-0.5 rounded">
+                {rx.userName}
+              </span>
             </div>
           ))}
         </div>
-      </div>
+      )}
     </section>
   );
 }

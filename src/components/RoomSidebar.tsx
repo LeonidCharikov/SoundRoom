@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   Check,
@@ -88,11 +88,26 @@ export function RoomSidebar({
   const [passcodeDraft, setPasscodeDraft] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
+  const userMessageCount = useMemo(
+    () => messages.filter((msg) => msg.kind === 'user' && msg.userId !== currentUserId).length,
+    [messages, currentUserId],
+  );
+  const [seenUserMessageCount, setSeenUserMessageCount] = useState(userMessageCount);
+
+  useEffect(() => {
+    if (activeTab === 'chat' || userMessageCount < seenUserMessageCount) {
+      setSeenUserMessageCount(userMessageCount);
+    }
+  }, [activeTab, userMessageCount, seenUserMessageCount]);
+
   useEffect(() => {
     if (activeTab === 'chat') {
       chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages.length, activeTab]);
+
+  const unreadChatCount =
+    activeTab === 'chat' ? 0 : Math.max(0, userMessageCount - seenUserMessageCount);
 
   const handleChatSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,51 +128,61 @@ export function RoomSidebar({
   const pendingCount = isHost ? pendingRequests.length : 0;
 
   return (
-    <aside className="w-full lg:w-[336px] shrink-0 h-full flex flex-col bg-[#0D0E12] border-t lg:border-t-0 lg:border-l border-white/[0.08] overflow-hidden">
-      {/* Docked Inspector Tabs */}
-      <div className="px-3 py-2.5 border-b border-white/[0.07]">
-        <div className="grid grid-cols-3 gap-1 p-1 bg-[#14161C] rounded-lg border border-white/[0.06]">
+    <aside className="w-full lg:w-[332px] shrink-0 h-full flex flex-col bg-[var(--sr-bg-rail)] border-t lg:border-t-0 lg:border-l border-[var(--sr-border)] overflow-hidden">
+      {/* Docked Inspector Tabs (Defaults to Queue; Unread badge on Chat) */}
+      <div className="px-3 py-2.5 border-b border-[var(--sr-border)]">
+        <div className="grid grid-cols-3 gap-1 p-1 bg-[var(--sr-bg-inset)] rounded-lg border border-[var(--sr-border)]">
           <button
             type="button"
             onClick={() => setActiveTab('queue')}
             className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               activeTab === 'queue'
-                ? 'bg-[#222631] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
+                ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
             }`}
           >
             <ListMusic className="w-3.5 h-3.5" />
             <span>Queue</span>
-            <span className="font-mono tabular-nums text-[11px] opacity-70">{queue.length}</span>
+            <span className="font-mono tabular-nums text-[11px] opacity-80">{queue.length}</span>
           </button>
+
           <button
             type="button"
             onClick={() => setActiveTab('chat')}
             className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               activeTab === 'chat'
-                ? 'bg-[#222631] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
+                ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
             }`}
           >
             <MessageSquare className="w-3.5 h-3.5" />
             <span>Chat</span>
+            {unreadChatCount > 0 && (
+              <span
+                aria-label={`${unreadChatCount} unread messages`}
+                className="inline-flex items-center justify-center min-w-[18px] h-4 px-1 rounded text-[10px] font-bold font-mono tabular-nums bg-[var(--sr-accent)] text-[var(--sr-accent-fg)]"
+              >
+                {unreadChatCount > 9 ? '9+' : unreadChatCount}
+              </span>
+            )}
           </button>
+
           <button
             type="button"
             onClick={() => setActiveTab('listeners')}
             className={`relative inline-flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               activeTab === 'listeners'
-                ? 'bg-[#222631] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
+                ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
             }`}
           >
             <Users className="w-3.5 h-3.5" />
             <span>People</span>
-            <span className="font-mono tabular-nums text-[11px] opacity-70">{users.length}</span>
+            <span className="font-mono tabular-nums text-[11px] opacity-80">{users.length}</span>
             {pendingCount > 0 && (
               <span
                 title={`${pendingCount} waiting to join`}
-                className="ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-[#F97316] text-[#0B0C0F]"
+                className="ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-[var(--sr-accent)] text-[var(--sr-accent-fg)]"
               >
                 +{pendingCount}
               </span>
@@ -168,12 +193,14 @@ export function RoomSidebar({
 
       {/* Queue List */}
       {activeTab === 'queue' && (
-        <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
+        <div className="flex-1 overflow-y-auto divide-y divide-[var(--sr-border-subtle)]">
           {queue.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10">
-              <p className="text-xs font-semibold text-white mb-1">Queue is empty</p>
-              <p className="text-xs text-[#6B7280] max-w-[220px]">
-                Add a YouTube, Spotify, Apple Music, or local audio track to build the room queue.
+              <p className="text-xs font-semibold text-[var(--sr-text-primary)] mb-1">
+                Queue is empty
+              </p>
+              <p className="text-xs text-[var(--sr-text-muted)] max-w-[230px]">
+                Search songs, tune a live radio station, or paste a link to build the room queue.
               </p>
             </div>
           ) : (
@@ -185,7 +212,7 @@ export function RoomSidebar({
                 <div
                   key={item.id}
                   className={`group flex items-center gap-2.5 px-3 py-2.5 transition-colors ${
-                    isCurrent ? 'bg-white/[0.05]' : 'hover:bg-white/[0.025]'
+                    isCurrent ? 'bg-[var(--sr-bg-active)]/70' : 'hover:bg-[var(--sr-bg-subtle-hover)]'
                   }`}
                 >
                   <button
@@ -193,7 +220,7 @@ export function RoomSidebar({
                     disabled={!canControl}
                     onClick={() => onSelectTrack(item.id)}
                     aria-label={`Play ${item.title}`}
-                    className="relative w-9 h-9 rounded overflow-hidden bg-[#1A1D24] shrink-0 disabled:cursor-default"
+                    className="relative w-9 h-9 rounded overflow-hidden bg-[var(--sr-bg-control)] shrink-0 disabled:cursor-default"
                   >
                     <img
                       src={item.artworkUrl || DEFAULT_TRACK_ART}
@@ -214,18 +241,18 @@ export function RoomSidebar({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10px] tabular-nums text-[#6B7280] shrink-0">
+                      <span className="font-mono text-[10px] tabular-nums text-[var(--sr-text-muted)] shrink-0">
                         {String(idx + 1).padStart(2, '0')}
                       </span>
                       <p
                         className={`text-[13px] font-medium truncate ${
-                          isCurrent ? 'text-[#FB923C]' : 'text-white'
+                          isCurrent ? 'text-[var(--sr-accent-text)]' : 'text-[var(--sr-text-primary)]'
                         }`}
                       >
                         {item.title}
                       </p>
                     </div>
-                    <p className="text-[11px] text-[#9CA3AF] truncate">
+                    <p className="text-[11px] text-[var(--sr-text-muted)] truncate">
                       {getPlatformLabel(item.platform)} · {item.addedByName}
                       {item.durationSec ? ` · ${formatDuration(item.durationSec)}` : ''}
                     </p>
@@ -236,7 +263,7 @@ export function RoomSidebar({
                       type="button"
                       onClick={() => onRemoveTrack(item.id)}
                       aria-label={`Remove ${item.title}`}
-                      className="w-7 h-7 inline-flex items-center justify-center rounded text-[#6B7280] hover:text-[#F87171] hover:bg-white/[0.06] transition-colors shrink-0"
+                      className="w-7 h-7 inline-flex items-center justify-center rounded text-[var(--sr-text-muted)] hover:text-[var(--sr-danger)] hover:bg-[var(--sr-bg-control)] transition-colors shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -254,8 +281,10 @@ export function RoomSidebar({
           <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5">
             {messages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center px-4">
-                <p className="text-xs font-semibold text-white mb-1">Room chat ready</p>
-                <p className="text-xs text-[#6B7280]">
+                <p className="text-xs font-semibold text-[var(--sr-text-primary)] mb-1">
+                  Room chat ready
+                </p>
+                <p className="text-xs text-[var(--sr-text-muted)]">
                   Messages and emoji reactions sync instantly across everyone in the room.
                 </p>
               </div>
@@ -270,7 +299,7 @@ export function RoomSidebar({
                   return (
                     <div
                       key={msg.id}
-                      className="flex items-baseline justify-between gap-2 text-[11px] text-[#6B7280]"
+                      className="flex items-baseline justify-between gap-2 text-[11px] text-[var(--sr-text-muted)]"
                     >
                       <span className="truncate">{msg.text}</span>
                       <span className="font-mono text-[10px] tabular-nums shrink-0">
@@ -307,11 +336,11 @@ export function RoomSidebar({
                         >
                           {msg.userName}
                         </span>
-                        <span className="font-mono text-[10px] tabular-nums text-[#6B7280] shrink-0">
+                        <span className="font-mono text-[10px] tabular-nums text-[var(--sr-text-muted)] shrink-0">
                           {timeLabel}
                         </span>
                       </div>
-                      <p className="text-[13px] text-[#E5E7EB] break-words leading-snug">
+                      <p className="text-[13px] text-[var(--sr-text-primary)] break-words leading-snug">
                         {msg.text}
                       </p>
                     </div>
@@ -322,7 +351,7 @@ export function RoomSidebar({
             <div ref={chatEndRef} />
           </div>
 
-          <div className="p-3 border-t border-white/[0.07] space-y-2 bg-[#0B0C10]">
+          <div className="p-3 border-t border-[var(--sr-border)] space-y-2 bg-[var(--sr-bg-shell)]">
             <div className="flex items-center justify-between gap-1">
               {REACTION_EMOJIS.map((emoji) => (
                 <button
@@ -330,7 +359,7 @@ export function RoomSidebar({
                   type="button"
                   onClick={() => onSendReaction(emoji)}
                   aria-label={`React ${emoji}`}
-                  className="flex-1 py-1 text-sm rounded hover:bg-white/[0.07] active:scale-95 transition-transform"
+                  className="flex-1 py-1 text-sm rounded hover:bg-[var(--sr-bg-control)] active:scale-95 transition-transform"
                 >
                   {emoji}
                 </button>
@@ -343,12 +372,12 @@ export function RoomSidebar({
                 onChange={(e) => setChatText(e.target.value)}
                 maxLength={400}
                 placeholder="Message room..."
-                className="flex-1 min-w-0 px-3 py-2 text-xs text-white placeholder-[#6B7280] bg-[#14161C] border border-white/[0.09] rounded-md focus:outline-none focus:border-[#F97316]"
+                className="flex-1 min-w-0 px-3 py-2 text-xs text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded-md focus:outline-none focus:border-[var(--sr-accent)]"
               />
               <button
                 type="submit"
                 aria-label="Send message"
-                className="w-8 h-8 inline-flex items-center justify-center rounded-md bg-[#F97316] hover:bg-[#FB923C] text-[#0B0C0F] transition-colors shrink-0"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-md bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] text-[var(--sr-accent-fg)] transition-colors shrink-0"
               >
                 <Send className="w-3.5 h-3.5" />
               </button>
@@ -362,15 +391,15 @@ export function RoomSidebar({
         <div className="flex-1 flex flex-col min-h-0 overflow-y-auto">
           {/* Pending Join Requests (Host Only) */}
           {isHost && pendingRequests.length > 0 && (
-            <div className="p-3 border-b border-white/[0.08] bg-[#14171F] space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[#FB923C]">
+            <div className="p-3 border-b border-[var(--sr-border)] bg-[var(--sr-bg-panel)] space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--sr-accent-text)]">
                 <span>Waiting for Approval ({pendingRequests.length})</span>
               </div>
               <div className="space-y-1.5">
                 {pendingRequests.map((req) => (
                   <div
                     key={req.requestId}
-                    className="flex items-center gap-2 p-2 rounded-md bg-[#0B0C10] border border-white/[0.08]"
+                    className="flex items-center gap-2 p-2 rounded-md bg-[var(--sr-bg-inset)] border border-[var(--sr-border)]"
                   >
                     <div className="w-7 h-7 rounded-full overflow-hidden flex items-center justify-center text-[10px] font-semibold text-[#0B0C0F] bg-[#38BDF8] shrink-0">
                       {req.avatarUrl ? (
@@ -383,13 +412,15 @@ export function RoomSidebar({
                         getInitials(req.userName)
                       )}
                     </div>
-                    <p className="text-xs font-medium text-white truncate flex-1">{req.userName}</p>
+                    <p className="text-xs font-medium text-[var(--sr-text-primary)] truncate flex-1">
+                      {req.userName}
+                    </p>
                     <button
                       type="button"
                       onClick={() => onApproveJoin(req.requestId)}
                       title="Allow listener into room"
                       aria-label={`Allow ${req.userName}`}
-                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-[#34D399]/20 text-[#34D399] hover:bg-[#34D399] hover:text-[#0B0C0F] transition-colors"
+                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-[var(--sr-success)]/20 text-[var(--sr-success)] hover:bg-[var(--sr-success)] hover:text-[#0B0C0F] transition-colors"
                     >
                       <Check className="w-3.5 h-3.5" />
                     </button>
@@ -398,7 +429,7 @@ export function RoomSidebar({
                       onClick={() => onDenyJoin(req.requestId, false)}
                       title="Decline request"
                       aria-label={`Decline ${req.userName}`}
-                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-white/[0.06] text-[#9CA3AF] hover:text-white transition-colors"
+                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-[var(--sr-bg-control)] text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -407,7 +438,7 @@ export function RoomSidebar({
                       onClick={() => onDenyJoin(req.requestId, true)}
                       title="Decline and ban"
                       aria-label={`Ban ${req.userName}`}
-                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-[#EF4444]/15 text-[#F87171] hover:bg-[#EF4444] hover:text-white transition-colors"
+                      className="w-6 h-6 inline-flex items-center justify-center rounded bg-[var(--sr-danger)]/15 text-[var(--sr-danger)] hover:bg-[var(--sr-danger)] hover:text-white transition-colors"
                     >
                       <Ban className="w-3 h-3" />
                     </button>
@@ -418,7 +449,7 @@ export function RoomSidebar({
           )}
 
           {/* Admitted Listeners */}
-          <div className="divide-y divide-white/[0.05] flex-1">
+          <div className="divide-y divide-[var(--sr-border-subtle)] flex-1">
             {users.map((u) => {
               const canModerate = isHost && !u.isHost && u.id !== currentUserId;
               return (
@@ -435,13 +466,13 @@ export function RoomSidebar({
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <p className="text-[13px] font-medium text-white truncate">
+                      <p className="text-[13px] font-medium text-[var(--sr-text-primary)] truncate">
                         {u.name}
                         {u.id === currentUserId ? ' (You)' : ''}
                       </p>
-                      {u.isHost && <Crown className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />}
+                      {u.isHost && <Crown className="w-3.5 h-3.5 text-[var(--sr-accent-text)] shrink-0" />}
                     </div>
-                    <p className="text-[11px] text-[#9CA3AF]">
+                    <p className="text-[11px] text-[var(--sr-text-muted)]">
                       {u.isHost ? 'Host' : 'Listener'}
                       {u.spotifyConnected ? ' · Spotify PKCE' : ''}
                     </p>
@@ -454,7 +485,7 @@ export function RoomSidebar({
                         onClick={() => onKickUser(u.id, false)}
                         title={`Remove ${u.name} from room`}
                         aria-label={`Remove ${u.name}`}
-                        className="w-7 h-7 inline-flex items-center justify-center rounded text-[#9CA3AF] hover:text-white hover:bg-white/[0.08] transition-colors"
+                        className="w-7 h-7 inline-flex items-center justify-center rounded text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] transition-colors"
                       >
                         <UserX className="w-3.5 h-3.5" />
                       </button>
@@ -463,7 +494,7 @@ export function RoomSidebar({
                         onClick={() => onKickUser(u.id, true)}
                         title={`Ban ${u.name} from rejoining`}
                         aria-label={`Ban ${u.name}`}
-                        className="w-7 h-7 inline-flex items-center justify-center rounded text-[#9CA3AF] hover:text-[#F87171] hover:bg-[#EF4444]/15 transition-colors"
+                        className="w-7 h-7 inline-flex items-center justify-center rounded text-[var(--sr-text-muted)] hover:text-[var(--sr-danger)] hover:bg-[var(--sr-danger)]/15 transition-colors"
                       >
                         <Ban className="w-3.5 h-3.5" />
                       </button>
@@ -476,28 +507,28 @@ export function RoomSidebar({
 
           {/* Host Room Protection Controls */}
           {isHost && (
-            <div className="p-3 border-t border-white/[0.07] bg-[#0B0C10] space-y-1.5">
-              <div className="flex items-center gap-1.5 px-1 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[#9CA3AF]">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
+            <div className="p-3 border-t border-[var(--sr-border)] bg-[var(--sr-bg-shell)] space-y-1.5">
+              <div className="flex items-center gap-1.5 px-1 pb-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--sr-text-muted)]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--sr-success)]" />
                 <span>Room Protection</span>
               </div>
 
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ isLocked: !settings.isLocked })}
-                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.08] rounded-md transition-colors"
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] rounded-md transition-colors"
               >
-                <span className="flex items-center gap-2 text-[#E5E7EB] font-medium">
+                <span className="flex items-center gap-2 text-[var(--sr-text-primary)] font-medium">
                   {settings.isLocked ? (
-                    <DoorClosed className="w-3.5 h-3.5 text-[#F87171]" />
+                    <DoorClosed className="w-3.5 h-3.5 text-[var(--sr-danger)]" />
                   ) : (
-                    <DoorOpen className="w-3.5 h-3.5 text-[#34D399]" />
+                    <DoorOpen className="w-3.5 h-3.5 text-[var(--sr-success)]" />
                   )}
                   <span>Room door</span>
                 </span>
                 <span
                   className={`whitespace-nowrap font-medium ${
-                    settings.isLocked ? 'text-[#F87171]' : 'text-[#9CA3AF]'
+                    settings.isLocked ? 'text-[var(--sr-danger)]' : 'text-[var(--sr-text-muted)]'
                   }`}
                 >
                   {settings.isLocked ? 'Locked' : 'Open'}
@@ -507,17 +538,19 @@ export function RoomSidebar({
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ requireApproval: !settings.requireApproval })}
-                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.08] rounded-md transition-colors"
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] rounded-md transition-colors"
               >
-                <span className="flex items-center gap-2 text-[#E5E7EB] font-medium">
+                <span className="flex items-center gap-2 text-[var(--sr-text-primary)] font-medium">
                   <UserCheck
                     className={`w-3.5 h-3.5 ${
-                      settings.requireApproval ? 'text-[#FB923C]' : 'text-[#9CA3AF]'
+                      settings.requireApproval
+                        ? 'text-[var(--sr-accent-text)]'
+                        : 'text-[var(--sr-text-muted)]'
                     }`}
                   />
                   <span>Host approval</span>
                 </span>
-                <span className="text-[#9CA3AF] whitespace-nowrap">
+                <span className="text-[var(--sr-text-muted)] whitespace-nowrap">
                   {settings.requireApproval ? 'Knock-to-Join' : 'Off'}
                 </span>
               </button>
@@ -525,19 +558,23 @@ export function RoomSidebar({
               <button
                 type="button"
                 onClick={() => setEditingPasscode((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.08] rounded-md transition-colors"
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] rounded-md transition-colors"
               >
-                <span className="flex items-center gap-2 text-[#E5E7EB] font-medium">
+                <span className="flex items-center gap-2 text-[var(--sr-text-primary)] font-medium">
                   <KeyRound
                     className={`w-3.5 h-3.5 ${
-                      settings.hasPasscode ? 'text-[#34D399]' : 'text-[#9CA3AF]'
+                      settings.hasPasscode
+                        ? 'text-[var(--sr-success)]'
+                        : 'text-[var(--sr-text-muted)]'
                     }`}
                   />
                   <span>Room passcode</span>
                 </span>
                 <span
                   className={`whitespace-nowrap ${
-                    settings.hasPasscode ? 'text-[#34D399]' : 'text-[#9CA3AF]'
+                    settings.hasPasscode
+                      ? 'text-[var(--sr-success)]'
+                      : 'text-[var(--sr-text-muted)]'
                   }`}
                 >
                   {settings.hasPasscode ? 'Protected' : 'None'}
@@ -547,7 +584,7 @@ export function RoomSidebar({
               {editingPasscode && (
                 <form
                   onSubmit={handleSavePasscode}
-                  className="p-2 rounded-md bg-[#14161C] border border-white/[0.1] space-y-2"
+                  className="p-2 rounded-md bg-[var(--sr-bg-panel)] border border-[var(--sr-border-strong)] space-y-2"
                 >
                   <input
                     type="password"
@@ -558,7 +595,7 @@ export function RoomSidebar({
                     placeholder={
                       settings.hasPasscode ? 'New passcode (blank to clear)' : 'Set passcode...'
                     }
-                    className="w-full px-2.5 py-1.5 text-xs text-white placeholder-[#6B7280] bg-[#0B0C10] border border-white/[0.1] rounded focus:outline-none focus:border-[#F97316]"
+                    className="w-full px-2.5 py-1.5 text-xs text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded focus:outline-none focus:border-[var(--sr-accent)]"
                   />
                   <div className="flex items-center justify-end gap-1.5">
                     {settings.hasPasscode && (
@@ -569,7 +606,7 @@ export function RoomSidebar({
                           setPasscodeDraft('');
                           setEditingPasscode(false);
                         }}
-                        className="px-2 py-1 text-[11px] text-[#F87171] hover:bg-white/[0.05] rounded"
+                        className="px-2 py-1 text-[11px] text-[var(--sr-danger)] hover:bg-[var(--sr-bg-control)] rounded"
                       >
                         Remove
                       </button>
@@ -580,13 +617,13 @@ export function RoomSidebar({
                         setPasscodeDraft('');
                         setEditingPasscode(false);
                       }}
-                      className="px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-white rounded"
+                      className="px-2 py-1 text-[11px] text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] rounded"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
-                      className="px-2.5 py-1 text-[11px] font-semibold bg-[#F97316] hover:bg-[#FB923C] text-[#0B0C0F] rounded"
+                      className="px-2.5 py-1 text-[11px] font-semibold bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] text-[var(--sr-accent-fg)] rounded"
                     >
                       Save
                     </button>
@@ -597,17 +634,17 @@ export function RoomSidebar({
               <button
                 type="button"
                 onClick={() => onUpdateSettings({ hostOnlyControls: !settings.hostOnlyControls })}
-                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.08] rounded-md transition-colors"
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] rounded-md transition-colors"
               >
-                <span className="flex items-center gap-2 text-[#E5E7EB] font-medium">
+                <span className="flex items-center gap-2 text-[var(--sr-text-primary)] font-medium">
                   {settings.hostOnlyControls ? (
-                    <Lock className="w-3.5 h-3.5 text-[#FB923C]" />
+                    <Lock className="w-3.5 h-3.5 text-[var(--sr-accent-text)]" />
                   ) : (
-                    <Unlock className="w-3.5 h-3.5 text-[#9CA3AF]" />
+                    <Unlock className="w-3.5 h-3.5 text-[var(--sr-text-muted)]" />
                   )}
                   <span>Playback control</span>
                 </span>
-                <span className="text-[#9CA3AF] whitespace-nowrap">
+                <span className="text-[var(--sr-text-muted)] whitespace-nowrap">
                   {settings.hostOnlyControls ? 'Host only' : 'Everyone'}
                 </span>
               </button>

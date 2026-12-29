@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AppWindow, ArrowRight, BookOpen, Headphones, History, Plus, Radio, X } from 'lucide-react';
+import { ArrowRight, Headphones, History, Plus, Radio, X } from 'lucide-react';
 import {
   DEFAULT_TRACK_ART,
   LOBBY_HERO_IMAGE,
@@ -19,7 +19,6 @@ interface DesktopHomeViewProps {
   onRejoinLastRoom: () => void;
   onClearLastRoom: () => void;
   onOpenCreateModal: () => void;
-  onOpenMiniPlayers: () => void;
   onOpenSpotifyModal: () => void;
   onOpenGuide: (topic?: GuideTopicId) => void;
 }
@@ -34,7 +33,6 @@ export function DesktopHomeView({
   onRejoinLastRoom,
   onClearLastRoom,
   onOpenCreateModal,
-  onOpenMiniPlayers,
   onOpenSpotifyModal,
   onOpenGuide,
 }: DesktopHomeViewProps) {
@@ -53,17 +51,17 @@ export function DesktopHomeView({
   };
 
   return (
-    <div className="flex-1 h-full overflow-y-auto bg-[#0F1116]">
-      <div className="max-w-5xl mx-auto p-6 space-y-6">
-        {/* Compact Studio Banner Header (App-native, not a marketing hero) */}
-        <section className="relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#14171F] min-h-[188px] flex items-end">
+    <div className="flex-1 h-full overflow-y-auto bg-[var(--sr-bg-workspace)]">
+      <div className="max-w-5xl mx-auto p-6 space-y-5">
+        {/* Compact Studio Banner Header (Deduplicated: Mini Web Players & Guide live in Left Sidebar) */}
+        <section className="relative rounded-xl overflow-hidden border border-[var(--sr-border)] bg-[#14171F] min-h-[176px] flex items-end">
           <img
             src={LOBBY_HERO_IMAGE}
             alt="Hi-fi listening studio console"
             referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-45"
+            className="absolute inset-0 w-full h-full object-cover opacity-50"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#0B0C10]/95 via-[#0B0C10]/75 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0B0C10]/95 via-[#0B0C10]/78 to-[#0B0C10]/35" />
           <div className="relative z-10 w-full p-6 flex flex-col md:flex-row md:items-end justify-between gap-5">
             <div className="space-y-1.5 max-w-lg">
               <p className="text-xs font-medium text-[#FB923C]">Soundroom Studio</p>
@@ -87,26 +85,10 @@ export function DesktopHomeView({
               </button>
               <button
                 type="button"
-                onClick={onOpenMiniPlayers}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.1] rounded-lg transition-colors whitespace-nowrap"
-              >
-                <AppWindow className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span>Mini Web Players</span>
-              </button>
-              <button
-                type="button"
                 onClick={onOpenSpotifyModal}
-                className="px-3.5 py-2 text-xs font-medium text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.1] rounded-lg transition-colors whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-medium text-white bg-white/10 hover:bg-white/15 border border-white/15 backdrop-blur-xs rounded-lg transition-colors whitespace-nowrap"
               >
                 {spotifyAuth.connected ? 'Spotify Connected' : 'Connect Spotify PKCE'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenGuide('cross-platform')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.1] rounded-lg transition-colors whitespace-nowrap"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span>Platform Guide</span>
               </button>
             </div>
           </div>
@@ -114,19 +96,21 @@ export function DesktopHomeView({
 
         {/* Resume / Rejoin Last Room Strip */}
         {lastRoom && (
-          <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[#161922] border border-[#F97316]/35">
+          <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[var(--sr-bg-panel)] border border-[var(--sr-accent)]/40">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-[#F97316]/15 border border-[#F97316]/30 flex items-center justify-center shrink-0">
-                <History className="w-4 h-4 text-[#FB923C]" />
+              <div className="w-9 h-9 rounded-lg bg-[var(--sr-accent-soft)] border border-[var(--sr-accent)]/35 flex items-center justify-center shrink-0">
+                <History className="w-4 h-4 text-[var(--sr-accent-text)]" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <h2 className="text-sm font-semibold text-white truncate">{lastRoom.name}</h2>
-                  <span className="font-mono text-xs text-[#FB923C] tabular-nums shrink-0">
+                  <h2 className="text-sm font-semibold text-[var(--sr-text-primary)] truncate">
+                    {lastRoom.name}
+                  </h2>
+                  <span className="font-mono text-xs text-[var(--sr-accent-text)] tabular-nums shrink-0">
                     {lastRoom.code}
                   </span>
                 </div>
-                <p className="text-xs text-[#9CA3AF]">
+                <p className="text-xs text-[var(--sr-text-muted)]">
                   {p2pHostMode && lastRoom.p2pRole === 'host'
                     ? 'Your last hosted room — reopen with the same code and saved queue.'
                     : 'Your last listening room — reconnect in one click.'}
@@ -137,7 +121,7 @@ export function DesktopHomeView({
               <button
                 type="button"
                 onClick={onRejoinLastRoom}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors whitespace-nowrap"
               >
                 <span>
                   {p2pHostMode && lastRoom.p2pRole === 'host' ? 'Reopen Room' : 'Rejoin Room'}
@@ -149,7 +133,7 @@ export function DesktopHomeView({
                 onClick={onClearLastRoom}
                 aria-label="Dismiss last room"
                 title="Dismiss"
-                className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[#6B7280] hover:text-white hover:bg-white/[0.06] transition-colors"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -158,10 +142,12 @@ export function DesktopHomeView({
         )}
 
         {/* Quick Join Strip */}
-        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[#14171F] border border-white/[0.08]">
+        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-[var(--sr-bg-panel)] border border-[var(--sr-border)]">
           <div>
-            <h2 className="text-sm font-semibold text-white">Join by room code</h2>
-            <p className="text-xs text-[#9CA3AF]">
+            <h2 className="text-sm font-semibold text-[var(--sr-text-primary)]">
+              Join by room code
+            </h2>
+            <p className="text-xs text-[var(--sr-text-muted)]">
               Jump directly into a friend’s private or public room session.
             </p>
           </div>
@@ -175,11 +161,11 @@ export function DesktopHomeView({
                 if (joinError) setJoinError(null);
               }}
               placeholder="LOUNGE"
-              className="w-36 px-3 py-2 font-mono text-xs uppercase tracking-widest text-white placeholder-[#6B7280] bg-[#0B0C10] border border-white/[0.1] rounded-lg focus:outline-none focus:border-[#F97316]"
+              className="w-36 px-3 py-2 font-mono text-xs uppercase tracking-widest text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded-lg focus:outline-none focus:border-[var(--sr-accent)]"
             />
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.08] rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-lg transition-colors whitespace-nowrap"
             >
               <span>Join</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -187,7 +173,7 @@ export function DesktopHomeView({
           </form>
         </section>
         {joinError && (
-          <p role="alert" className="text-xs text-[#F87171] -mt-3">
+          <p role="alert" className="text-xs text-[var(--sr-danger)] -mt-2">
             {joinError}
           </p>
         )}
@@ -195,9 +181,9 @@ export function DesktopHomeView({
         {/* Live Rooms Table / Grid */}
         <section className="space-y-3">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">Active Rooms</h2>
-            <span className="font-mono text-xs tabular-nums text-[#6B7280]">
-              {publicRooms.length} {publicRooms.length === 1 ? 'online' : 'online'}
+            <h2 className="text-sm font-semibold text-[var(--sr-text-primary)]">Active Rooms</h2>
+            <span className="font-mono text-xs tabular-nums text-[var(--sr-text-muted)]">
+              {publicRooms.length} online
             </span>
           </div>
 
@@ -206,16 +192,16 @@ export function DesktopHomeView({
               {[0, 1].map((i) => (
                 <div
                   key={i}
-                  className="h-24 rounded-xl bg-[#14171F] border border-white/[0.06] animate-pulse"
+                  className="h-24 rounded-xl bg-[var(--sr-bg-panel)] border border-[var(--sr-border)] animate-pulse"
                 />
               ))}
             </div>
           ) : publicRooms.length === 0 ? (
-            <div className="p-8 rounded-xl bg-[#14171F] border border-white/[0.08] text-center space-y-2">
-              <p className="text-sm font-medium text-white">
+            <div className="p-8 rounded-xl bg-[var(--sr-bg-panel)] border border-[var(--sr-border)] text-center space-y-2">
+              <p className="text-sm font-medium text-[var(--sr-text-primary)]">
                 {p2pHostMode ? 'Peer-Hosted Desktop Mode Ready' : 'No open rooms right now'}
               </p>
-              <p className="text-xs text-[#9CA3AF]">
+              <p className="text-xs text-[var(--sr-text-muted)]">
                 {p2pHostMode
                   ? 'Host a room directly from your computer and share the 8-character code, or enter a friend’s code above to join peer-to-peer.'
                   : 'Start a new listening room to stream desktop audio or sync a shared queue.'}
@@ -223,7 +209,7 @@ export function DesktopHomeView({
               <button
                 type="button"
                 onClick={onOpenCreateModal}
-                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
+                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{p2pHostMode ? 'Host a Room' : 'Create First Room'}</span>
@@ -236,31 +222,31 @@ export function DesktopHomeView({
                   key={room.code}
                   type="button"
                   onClick={() => onEnterRoom(room.code)}
-                  className="group text-left flex items-center gap-3.5 p-3.5 rounded-xl bg-[#14171F] hover:bg-[#1B1F2A] border border-white/[0.08] transition-colors"
+                  className="group text-left flex items-center gap-3.5 p-3.5 rounded-xl bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] transition-colors"
                 >
                   <img
                     src={room.artworkUrl || DEFAULT_TRACK_ART}
                     alt={room.currentTrackTitle || room.name}
                     referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-lg object-cover bg-[#1A1D24] shrink-0"
+                    className="w-14 h-14 rounded-lg object-cover bg-[var(--sr-bg-inset)] shrink-0"
                   />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-white group-hover:text-[#FB923C] transition-colors truncate">
+                      <span className="text-sm font-semibold text-[var(--sr-text-primary)] group-hover:text-[var(--sr-accent-text)] transition-colors truncate">
                         {room.name}
                       </span>
-                      <span className="font-mono text-[11px] tabular-nums text-[#6B7280] shrink-0">
+                      <span className="font-mono text-[11px] tabular-nums text-[var(--sr-text-muted)] shrink-0">
                         {room.code}
                       </span>
                     </div>
-                    <p className="text-xs text-[#D1D5DB] truncate">
+                    <p className="text-xs text-[var(--sr-text-secondary)] truncate">
                       {room.hasLiveStream
                         ? `Live WebRTC · ${room.liveStreamerName}`
                         : room.currentTrackTitle
                           ? `${room.currentTrackTitle} · ${room.currentTrackArtist}`
                           : 'Empty queue — ready to play'}
                     </p>
-                    <div className="flex items-center gap-2 text-[11px] text-[#9CA3AF]">
+                    <div className="flex items-center gap-2 text-[11px] text-[var(--sr-text-muted)]">
                       <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                         <Headphones className="w-3 h-3" />
                         {room.listenerCount}
@@ -268,7 +254,7 @@ export function DesktopHomeView({
                       {room.hasLiveStream ? (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 text-[#FB923C]">
+                          <span className="inline-flex items-center gap-1 text-[var(--sr-accent-text)]">
                             <Radio className="w-3 h-3" />
                             <span>Live Audio</span>
                           </span>
@@ -290,35 +276,35 @@ export function DesktopHomeView({
         </section>
 
         {/* Compact Source Reference Row (Interactive Guide Shortcuts) */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
           <button
             type="button"
             onClick={() => onOpenGuide('webrtc')}
-            className="group text-left p-4 rounded-xl bg-[#14171F] hover:bg-[#1A1E28] border border-white/[0.07] transition-colors space-y-1.5"
+            className="group text-left p-4 rounded-xl bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] transition-colors space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-white group-hover:text-[#FB923C] transition-colors">
+              <p className="text-xs font-semibold text-[var(--sr-text-primary)] group-hover:text-[var(--sr-accent-text)] transition-colors">
                 WebRTC Desktop Stream
               </p>
-              <ArrowRight className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#FB923C] transition-colors shrink-0" />
+              <ArrowRight className="w-3.5 h-3.5 text-[var(--sr-text-muted)] group-hover:text-[var(--sr-accent-text)] transition-colors shrink-0" />
             </div>
-            <p className="text-xs text-[#9CA3AF] leading-relaxed">
-              Broadcast system, tab, or virtual cable stereo audio directly to peers with zero
-              listener accounts.
+            <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
+              Broadcast system, tab, or Mini Web Player stereo audio directly to peers with zero
+              video traffic.
             </p>
           </button>
           <button
             type="button"
             onClick={() => onOpenGuide('spotify')}
-            className="group text-left p-4 rounded-xl bg-[#14171F] hover:bg-[#1A1E28] border border-white/[0.07] transition-colors space-y-1.5"
+            className="group text-left p-4 rounded-xl bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] transition-colors space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-white group-hover:text-[#FB923C] transition-colors">
+              <p className="text-xs font-semibold text-[var(--sr-text-primary)] group-hover:text-[var(--sr-accent-text)] transition-colors">
                 Secret-Free Spotify PKCE
               </p>
-              <ArrowRight className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#FB923C] transition-colors shrink-0" />
+              <ArrowRight className="w-3.5 h-3.5 text-[var(--sr-text-muted)] group-hover:text-[var(--sr-accent-text)] transition-colors shrink-0" />
             </div>
-            <p className="text-xs text-[#9CA3AF] leading-relaxed">
+            <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
               Sign in with only a public Client ID—no client secret needed for open-source desktop
               builds.
             </p>
@@ -326,17 +312,17 @@ export function DesktopHomeView({
           <button
             type="button"
             onClick={() => onOpenGuide('cross-platform')}
-            className="group text-left p-4 rounded-xl bg-[#14171F] hover:bg-[#1A1E28] border border-white/[0.07] transition-colors space-y-1.5"
+            className="group text-left p-4 rounded-xl bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] transition-colors space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-white group-hover:text-[#FB923C] transition-colors">
+              <p className="text-xs font-semibold text-[var(--sr-text-primary)] group-hover:text-[var(--sr-accent-text)] transition-colors">
                 Mixed-Platform Rooms
               </p>
-              <ArrowRight className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#FB923C] transition-colors shrink-0" />
+              <ArrowRight className="w-3.5 h-3.5 text-[var(--sr-text-muted)] group-hover:text-[var(--sr-accent-text)] transition-colors shrink-0" />
             </div>
-            <p className="text-xs text-[#9CA3AF] leading-relaxed">
-              Learn how friends on Spotify, Apple Music, YouTube, SoundCloud, and local files listen
-              in the same room.
+            <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
+              Learn how friends on Spotify, Apple Music, YouTube, SoundCloud, and live radio listen
+              together.
             </p>
           </button>
         </section>

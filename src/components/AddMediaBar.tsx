@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppWindow,
   ArrowLeft,
-  BookOpen,
   Globe,
   Heart,
   Link2,
@@ -16,6 +15,7 @@ import {
   Search,
   Square,
   Upload,
+  X,
 } from 'lucide-react';
 import type { BroadcastCaptureMode } from '../hooks/useWebRTCStream';
 import { DEFAULT_TRACK_ART, formatDuration, getPlatformLabel } from '../lib/platformMeta';
@@ -33,7 +33,6 @@ import type {
   SpotifyAuthStatus,
   SpotifyPlaylistSummary,
 } from '../types';
-import type { GuideTopicId } from './PlatformGuide';
 import { RadioStationsBrowser } from './RadioStationsBrowser';
 
 type ComposerTab = 'search' | 'radio' | 'library' | 'webrtc' | 'link' | 'upload';
@@ -54,7 +53,6 @@ interface AddMediaBarProps {
   onStopBroadcast: () => void;
   onOpenConnectSpotify: () => void;
   onOpenMiniPlayers: () => void;
-  onOpenGuide: (topic?: GuideTopicId) => void;
 }
 
 const SAMPLE_LINKS = [
@@ -72,6 +70,13 @@ const SAMPLE_LINKS = [
   },
 ];
 
+const QUICK_SEARCH_PROMPTS = [
+  'Lo-Fi Beats',
+  'Synthwave Chill',
+  'Acoustic Sessions',
+  'Late Night Jazz',
+];
+
 export function AddMediaBar({
   roomCode,
   canControl,
@@ -86,7 +91,6 @@ export function AddMediaBar({
   onStopBroadcast,
   onOpenConnectSpotify,
   onOpenMiniPlayers,
-  onOpenGuide,
 }: AddMediaBarProps) {
   const [activeTab, setActiveTab] = useState<ComposerTab>('search');
 
@@ -103,6 +107,9 @@ export function AddMediaBar({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
 
+  // Radio search input ref for keyboard shortcuts
+  const radioSearchInputRef = useRef<HTMLInputElement | null>(null);
+
   // Spotify Library (Playlists & Liked Songs) state
   const [librarySection, setLibrarySection] = useState<LibrarySection>('playlists');
   const [loadingLibrary, setLoadingLibrary] = useState(false);
@@ -117,6 +124,43 @@ export function AddMediaBar({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Global keyboard shortcuts: `/` or `Ctrl+K` / `Cmd+K` focuses search immediately
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+
+      const isModK = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k';
+      const isSlash =
+        event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !isEditable;
+
+      if (!isModK && !isSlash) return;
+
+      event.preventDefault();
+      if (activeTab === 'radio') {
+        requestAnimationFrame(() => {
+          radioSearchInputRef.current?.focus();
+          radioSearchInputRef.current?.select();
+        });
+      } else {
+        if (activeTab !== 'search') {
+          setActiveTab('search');
+        }
+        requestAnimationFrame(() => {
+          inputRef.current?.focus();
+          inputRef.current?.select();
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTab, inputRef]);
 
   const loadSpotifyLibrary = useCallback(
     async (section: LibrarySection) => {
@@ -207,9 +251,8 @@ export function AddMediaBar({
     }
   };
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = searchQuery.trim();
+  const runSearch = async (queryOverride?: string) => {
+    const q = (queryOverride ?? searchQuery).trim();
     if (!q) return;
 
     if (searchSource === 'spotify' && !spotifyAuth.connected) {
@@ -239,6 +282,11 @@ export function AddMediaBar({
     } finally {
       setSearching(false);
     }
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runSearch();
   };
 
   const handleUploadFile = async (file: File | undefined) => {
@@ -284,30 +332,36 @@ export function AddMediaBar({
   };
 
   const renderTrackList = (tracks: ResolvedMediaDraft[]) => (
-    <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-lg bg-[#0B0C0F] max-h-64 overflow-y-auto">
+    <div className="flex-1 min-h-[200px] overflow-y-auto divide-y divide-[var(--sr-border-subtle)] border border-[var(--sr-border)] rounded-lg bg-[var(--sr-bg-inset)]">
       {tracks.map((item) => (
         <div
           key={`${item.platform}-${item.externalId}`}
-          className="flex items-center gap-3 px-3.5 py-2.5 hover:bg-white/[0.03] transition-colors"
+          className="flex items-center gap-3 px-3 py-2 hover:bg-[var(--sr-bg-subtle-hover)] transition-colors"
         >
           <img
             src={item.artworkUrl || DEFAULT_TRACK_ART}
             alt={item.title}
             referrerPolicy="no-referrer"
-            className="w-10 h-10 rounded object-cover bg-[#1A1D24] shrink-0"
+            className="w-9 h-9 rounded object-cover bg-[var(--sr-bg-control)] shrink-0"
           />
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-white truncate">{item.title}</p>
-            <p className="text-xs text-[#9CA3AF] truncate">
+            <p className="text-sm font-medium text-[var(--sr-text-primary)] truncate">
+              {item.title}
+            </p>
+            <p className="text-xs text-[var(--sr-text-muted)] truncate">
               {item.artist} · {getPlatformLabel(item.platform)}
-              {item.durationSec ? ` · ${formatDuration(item.durationSec)}` : ''}
             </p>
           </div>
+          {item.durationSec ? (
+            <span className="hidden sm:inline-block text-xs font-mono tabular-nums text-[var(--sr-text-muted)] shrink-0 pr-1">
+              {formatDuration(item.durationSec)}
+            </span>
+          ) : null}
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => onAddTrack(item, false)}
-              className="px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D24] hover:bg-[#232730] rounded-md transition-colors whitespace-nowrap"
+              className="px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border-subtle)] rounded-md transition-colors whitespace-nowrap"
             >
               Queue
             </button>
@@ -315,7 +369,7 @@ export function AddMediaBar({
               <button
                 type="button"
                 onClick={() => onAddTrack(item, true)}
-                className="px-2.5 py-1.5 text-xs font-medium text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-md transition-colors whitespace-nowrap"
+                className="px-2.5 py-1.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-md transition-colors whitespace-nowrap"
               >
                 Play
               </button>
@@ -327,168 +381,98 @@ export function AddMediaBar({
   );
 
   return (
-    <section className="bg-[#13151A] border border-white/[0.08] rounded-xl p-5">
-      {/* Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0B0C0F] rounded-lg border border-white/[0.07]">
-          <button
-            type="button"
-            onClick={() => setActiveTab('search')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'search'
-                ? 'bg-[#1F232C] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Search Music</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('radio')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'radio'
-                ? 'bg-[#1F232C] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>Radio</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('library')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'library'
-                ? 'bg-[#1F232C] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            <ListMusic className="w-3.5 h-3.5" />
-            <span>My Spotify</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('webrtc')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'webrtc'
-                ? 'bg-[#1F232C] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span>Live WebRTC</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('link')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'link'
-                ? 'bg-[#1F232C] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>Paste Link</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('upload')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'upload'
-                ? 'bg-[#1F232C] text-white'
-                : 'text-[#9CA3AF] hover:text-white'
-            }`}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Upload Audio</span>
-          </button>
+    <section className="flex-1 min-h-0 flex flex-col bg-[var(--sr-bg-panel)] border border-[var(--sr-border)] rounded-xl p-4">
+      {/* Source Mode Switcher (Deduplicated — Mini Players & Guide live in Left Sidebar) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--sr-bg-inset)] rounded-lg border border-[var(--sr-border)]">
+          {(
+            [
+              { id: 'search', label: 'Search Music', icon: Search },
+              { id: 'radio', label: 'Radio', icon: Globe },
+              { id: 'library', label: 'My Spotify', icon: ListMusic },
+              { id: 'webrtc', label: 'Live WebRTC', icon: Radio },
+              { id: 'link', label: 'Paste Link', icon: Link2 },
+              { id: 'upload', label: 'Upload Audio', icon: Upload },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)] shadow-xs'
+                    : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenMiniPlayers}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#E5E7EB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
-          >
-            <AppWindow className="w-3.5 h-3.5 text-[#FB923C]" />
-            <span>Mini Web Players</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (activeTab === 'webrtc') onOpenGuide('webrtc');
-              else if (activeTab === 'library') onOpenGuide('spotify');
-              else if (activeTab === 'link') onOpenGuide('youtube');
-              else if (activeTab === 'search') {
-                if (searchSource === 'spotify') onOpenGuide('spotify');
-                else if (searchSource === 'apple') onOpenGuide('apple');
-                else onOpenGuide('youtube');
-              } else {
-                onOpenGuide('soundcloud-local');
-              }
-            }}
-            className="inline-flex items-center gap-1.5 text-xs text-[#9CA3AF] hover:text-[#FB923C] transition-colors whitespace-nowrap"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>Guide</span>
-          </button>
-        </div>
+        <span className="hidden xl:inline-flex items-center gap-1.5 text-[11px] text-[var(--sr-text-muted)] shrink-0">
+          <span>Quick search</span>
+          <kbd className="px-1.5 py-0.5 font-mono text-[10px] bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] rounded text-[var(--sr-text-secondary)]">
+            /
+          </kbd>
+          <span>or</span>
+          <kbd className="px-1.5 py-0.5 font-mono text-[10px] bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] rounded text-[var(--sr-text-secondary)]">
+            Ctrl K
+          </kbd>
+        </span>
       </div>
 
-      {/* Tab 1: Search Music (YouTube, YT Music, Apple Music, Spotify) */}
+      {/* Tab 1: Search Music (Search-First, Full-Height Results) */}
       {activeTab === 'search' && (
-        <div className="space-y-4">
-          <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-2.5">
-            <div className="flex items-center gap-1 p-1 bg-[#0B0C0F] rounded-lg border border-white/[0.08] shrink-0 overflow-x-auto">
-              {(
-                [
-                  { id: 'youtube', label: 'YouTube' },
-                  { id: 'youtube_music', label: 'YT Music' },
-                  { id: 'apple', label: 'Apple' },
-                  { id: 'spotify', label: 'Spotify' },
-                ] as const
-              ).map((src) => (
+        <div className="flex-1 min-h-0 flex flex-col gap-3">
+          {/* Prominent Search Form */}
+          <form onSubmit={handleSearch} className="flex items-center gap-2 shrink-0">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-[var(--sr-text-subtle)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  searchSource === 'spotify'
+                    ? 'Search Spotify tracks, artists, or albums...'
+                    : searchSource === 'apple'
+                      ? 'Search songs or artists on Apple Music...'
+                      : searchSource === 'youtube_music'
+                        ? 'Search official audio tracks on YouTube Music...'
+                        : 'Search any song, artist, or live mix on YouTube...'
+                }
+                className="w-full pl-10 pr-14 py-2.5 text-sm text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded-lg focus:outline-none focus:border-[var(--sr-accent)]"
+              />
+              {searchQuery ? (
                 <button
-                  key={src.id}
                   type="button"
                   onClick={() => {
-                    setSearchSource(src.id);
-                    setSearchError(null);
+                    setSearchQuery('');
+                    inputRef.current?.focus();
                   }}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    searchSource === src.id
-                      ? 'bg-[#1F232C] text-white'
-                      : 'text-[#9CA3AF] hover:text-white'
-                  }`}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] transition-colors"
                 >
-                  {src.label}
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              ))}
+              ) : (
+                <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-[var(--sr-text-subtle)] bg-[var(--sr-bg-panel)] border border-[var(--sr-border)] rounded absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                  /
+                </kbd>
+              )}
             </div>
-
-            <input
-              ref={inputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                searchSource === 'spotify'
-                  ? 'Search Spotify tracks...'
-                  : searchSource === 'apple'
-                    ? 'Search songs or artists on Apple Music...'
-                    : searchSource === 'youtube_music'
-                      ? 'Search official audio tracks on YouTube Music...'
-                      : 'Search any song or video on YouTube...'
-              }
-              className="flex-1 min-w-0 px-3.5 py-2 text-sm text-white placeholder-[#6B7280] bg-[#0B0C0F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-[#F97316]"
-            />
 
             <button
               type="submit"
               disabled={searching}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-sm font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               {searching ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -499,13 +483,49 @@ export function AddMediaBar({
             </button>
           </form>
 
+          {/* Source Switcher + Result Summary Row */}
+          <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1 p-0.5 bg-[var(--sr-bg-inset)] rounded-lg border border-[var(--sr-border)] overflow-x-auto">
+              {(
+                [
+                  { id: 'youtube', label: 'YouTube' },
+                  { id: 'youtube_music', label: 'YT Music' },
+                  { id: 'apple', label: 'Apple Music' },
+                  { id: 'spotify', label: 'Spotify' },
+                ] as const
+              ).map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  onClick={() => {
+                    setSearchSource(src.id);
+                    setSearchError(null);
+                  }}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    searchSource === src.id
+                      ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                      : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
+                  }`}
+                >
+                  {src.label}
+                </button>
+              ))}
+            </div>
+
+            {searchResults.length > 0 && (
+              <span className="text-xs text-[var(--sr-text-muted)] tabular-nums">
+                {searchResults.length} {searchResults.length === 1 ? 'result' : 'results'}
+              </span>
+            )}
+          </div>
+
           {searchSource === 'spotify' && !spotifyAuth.connected && (
-            <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[#0B0C0F] border border-white/[0.08] rounded-lg text-xs text-[#D1D5DB]">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] rounded-lg text-xs text-[var(--sr-text-secondary)] shrink-0">
               <span>Connect Spotify via secret-free PKCE to search Spotify’s live catalog.</span>
               <button
                 type="button"
                 onClick={onOpenConnectSpotify}
-                className="text-[#FB923C] hover:text-white font-medium whitespace-nowrap"
+                className="text-[var(--sr-accent-text)] hover:underline font-medium whitespace-nowrap"
               >
                 Connect Spotify
               </button>
@@ -513,15 +533,15 @@ export function AddMediaBar({
           )}
 
           {searchSource === 'apple' && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 bg-[#0B0C0F] border border-white/[0.08] rounded-lg text-xs text-[#D1D5DB]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] rounded-lg text-xs text-[var(--sr-text-secondary)] shrink-0">
               <span>
-                Apple Music catalog search plays 30-second synced previews. For your full Apple
-                Music account & playlists, launch the compact Mini Web Player window.
+                Apple Music search plays 30-second synced previews. For your full Apple Music
+                account, launch the Mini Web Player window.
               </span>
               <button
                 type="button"
                 onClick={onOpenMiniPlayers}
-                className="inline-flex items-center gap-1.5 text-[#FB923C] hover:text-white font-medium whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 text-[var(--sr-accent-text)] hover:underline font-medium whitespace-nowrap shrink-0"
               >
                 <AppWindow className="w-3.5 h-3.5" />
                 <span>Open Apple Music Window</span>
@@ -530,36 +550,73 @@ export function AddMediaBar({
           )}
 
           {searchError && (
-            <p role="alert" className="text-xs text-[#F87171]">
+            <p role="alert" className="text-xs text-[var(--sr-danger)] shrink-0">
               {searchError}
             </p>
           )}
 
-          {searchResults.length > 0
-            ? renderTrackList(searchResults)
-            : hasSearched &&
-              !searching &&
-              !searchError && (
-                <p className="text-xs text-[#9CA3AF]">
-                  No matching tracks found. Try a different song title or artist name.
-                </p>
-              )}
+          {searching ? (
+            <div className="flex-1 min-h-[200px] flex items-center justify-center gap-2 text-xs text-[var(--sr-text-muted)] border border-[var(--sr-border)] rounded-lg bg-[var(--sr-bg-inset)]">
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--sr-accent)]" />
+              <span>Searching {getPlatformLabel(searchSource === 'apple' ? 'apple_music' : searchSource)}...</span>
+            </div>
+          ) : searchResults.length > 0 ? (
+            renderTrackList(searchResults)
+          ) : hasSearched && !searchError ? (
+            <div className="flex-1 min-h-[200px] flex items-center justify-center px-4 text-center border border-[var(--sr-border)] rounded-lg bg-[var(--sr-bg-inset)]">
+              <p className="text-xs text-[var(--sr-text-muted)]">
+                No matching tracks found. Try a different song title or artist name.
+              </p>
+            </div>
+          ) : (
+            <div className="flex-1 min-h-[200px] flex flex-col items-center justify-center gap-3 px-6 text-center border border-[var(--sr-border)] rounded-lg bg-[var(--sr-bg-inset)]">
+              <p className="text-sm font-medium text-[var(--sr-text-primary)]">
+                Search songs, artists, or live mixes
+              </p>
+              <p className="text-xs text-[var(--sr-text-muted)] max-w-md">
+                Press <span className="font-mono text-[var(--sr-text-secondary)]">/</span> or{' '}
+                <span className="font-mono text-[var(--sr-text-secondary)]">Ctrl+K</span> anytime to
+                jump here, or try a quick search:
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                {QUICK_SEARCH_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery(prompt);
+                      void runSearch(prompt);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] rounded-md transition-colors"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* Tab 2: Live Global Radio Stations (Country Flags + Genre Filters) */}
+      {/* Tab 2: Live Global Radio Stations (Compact Collapsible Filters + Full-Height List) */}
       {activeTab === 'radio' && (
-        <RadioStationsBrowser canControl={canControl} onAddTrack={onAddTrack} />
+        <RadioStationsBrowser
+          canControl={canControl}
+          searchInputRef={radioSearchInputRef}
+          onAddTrack={onAddTrack}
+        />
       )}
 
-      {/* Tab 2: My Spotify (Playlists & Liked Songs Browser) */}
+      {/* Tab 3: My Spotify (Playlists & Liked Songs Browser) */}
       {activeTab === 'library' && (
-        <div className="space-y-3.5">
+        <div className="flex-1 min-h-0 flex flex-col gap-3">
           {!spotifyAuth.connected ? (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[#0B0C0F] border border-white/[0.08] rounded-lg">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] rounded-lg">
               <div className="space-y-1">
-                <p className="text-sm font-medium text-white">Browse your Spotify Playlists & Liked Songs</p>
-                <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                <p className="text-sm font-medium text-[var(--sr-text-primary)]">
+                  Browse your Spotify Playlists & Liked Songs
+                </p>
+                <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
                   Connect once via secret-free OAuth PKCE—your session stays signed in automatically
                   across restarts so you can queue songs without pasting links.
                 </p>
@@ -567,15 +624,15 @@ export function AddMediaBar({
               <button
                 type="button"
                 onClick={onOpenConnectSpotify}
-                className="px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-2 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Connect Spotify PKCE
               </button>
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2">
                   {selectedPlaylist ? (
                     <button
                       type="button"
@@ -583,13 +640,13 @@ export function AddMediaBar({
                         setSelectedPlaylist(null);
                         setPlaylistTracks([]);
                       }}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1F232C] hover:bg-[#2A2F3B] rounded-md transition-colors"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>All Playlists</span>
                     </button>
                   ) : (
-                    <div className="flex items-center gap-1 p-1 bg-[#0B0C0F] rounded-lg border border-white/[0.08]">
+                    <div className="flex items-center gap-1 p-0.5 bg-[var(--sr-bg-inset)] rounded-lg border border-[var(--sr-border)]">
                       <button
                         type="button"
                         onClick={() => {
@@ -598,8 +655,8 @@ export function AddMediaBar({
                         }}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
                           librarySection === 'playlists'
-                            ? 'bg-[#1F232C] text-white'
-                            : 'text-[#9CA3AF] hover:text-white'
+                            ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                            : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
                         }`}
                       >
                         <ListMusic className="w-3.5 h-3.5" />
@@ -613,8 +670,8 @@ export function AddMediaBar({
                         }}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
                           librarySection === 'liked'
-                            ? 'bg-[#1F232C] text-white'
-                            : 'text-[#9CA3AF] hover:text-white'
+                            ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                            : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
                         }`}
                       >
                         <Heart className="w-3.5 h-3.5" />
@@ -624,7 +681,7 @@ export function AddMediaBar({
                   )}
 
                   {selectedPlaylist && (
-                    <span className="text-xs font-semibold text-white truncate max-w-[240px]">
+                    <span className="text-xs font-semibold text-[var(--sr-text-primary)] truncate max-w-[240px]">
                       {selectedPlaylist.name}
                     </span>
                   )}
@@ -638,7 +695,7 @@ export function AddMediaBar({
                         onAddTrack(t, idx === 0 && canControl);
                       });
                     }}
-                    className="px-2.5 py-1.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-md transition-colors whitespace-nowrap"
+                    className="px-2.5 py-1.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-md transition-colors whitespace-nowrap"
                   >
                     Queue Top {Math.min(10, playlistTracks.length)}
                   </button>
@@ -646,48 +703,52 @@ export function AddMediaBar({
               </div>
 
               {libraryError && (
-                <p role="alert" className="text-xs text-[#F87171]">
+                <p role="alert" className="text-xs text-[var(--sr-danger)] shrink-0">
                   {libraryError}
                 </p>
               )}
 
               {loadingLibrary ? (
-                <div className="py-8 flex items-center justify-center gap-2 text-xs text-[#9CA3AF]">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#F97316]" />
+                <div className="flex-1 min-h-[180px] flex items-center justify-center gap-2 text-xs text-[var(--sr-text-muted)] border border-[var(--sr-border)] rounded-lg bg-[var(--sr-bg-inset)]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--sr-accent)]" />
                   <span>Loading your Spotify library...</span>
                 </div>
               ) : libraryError ? null : selectedPlaylist ? (
                 playlistTracks.length > 0 ? (
                   renderTrackList(playlistTracks)
                 ) : (
-                  <p className="text-xs text-[#9CA3AF]">No playable tracks found in this playlist.</p>
+                  <p className="text-xs text-[var(--sr-text-muted)]">
+                    No playable tracks found in this playlist.
+                  </p>
                 )
               ) : librarySection === 'liked' ? (
                 likedTracks.length > 0 ? (
                   renderTrackList(likedTracks)
                 ) : (
-                  <p className="text-xs text-[#9CA3AF]">
+                  <p className="text-xs text-[var(--sr-text-muted)]">
                     No Liked Songs found. Reconnect Spotify if you recently granted library access.
                   </p>
                 )
               ) : playlists.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-0.5">
+                <div className="flex-1 min-h-[200px] overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 content-start pr-0.5">
                   {playlists.map((pl) => (
                     <button
                       key={pl.id}
                       type="button"
                       onClick={() => void handleOpenPlaylist(pl)}
-                      className="text-left flex items-center gap-3 p-2.5 rounded-lg bg-[#0B0C0F] hover:bg-[#191C24] border border-white/[0.07] transition-colors"
+                      className="text-left flex items-center gap-3 p-2.5 rounded-lg bg-[var(--sr-bg-inset)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] transition-colors"
                     >
                       <img
                         src={pl.artworkUrl || DEFAULT_TRACK_ART}
                         alt={pl.name}
                         referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded object-cover bg-[#1A1D24] shrink-0"
+                        className="w-10 h-10 rounded object-cover bg-[var(--sr-bg-control)] shrink-0"
                       />
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-white truncate">{pl.name}</p>
-                        <p className="text-[11px] text-[#9CA3AF] truncate">
+                        <p className="text-xs font-semibold text-[var(--sr-text-primary)] truncate">
+                          {pl.name}
+                        </p>
+                        <p className="text-[11px] text-[var(--sr-text-muted)] truncate">
                           {pl.owner} · {pl.trackCount} tracks
                         </p>
                       </div>
@@ -695,7 +756,7 @@ export function AddMediaBar({
                   ))}
                 </div>
               ) : (
-                <p className="text-xs text-[#9CA3AF]">
+                <p className="text-xs text-[var(--sr-text-muted)]">
                   No Spotify playlists found for this account yet.
                 </p>
               )}
@@ -704,22 +765,22 @@ export function AddMediaBar({
         </div>
       )}
 
-      {/* Tab 3: Live WebRTC Audio Broadcast */}
+      {/* Tab 4: Live WebRTC Audio Broadcast */}
       {activeTab === 'webrtc' && (
         <div className="space-y-3">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 bg-[#0B0C0F] border border-white/[0.08] rounded-lg">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] rounded-lg">
             <div className="space-y-1 max-w-xl">
-              <p className="text-sm font-medium text-white">
+              <p className="text-sm font-medium text-[var(--sr-text-primary)]">
                 {isBroadcasting
                   ? 'Broadcasting your desktop audio live to the room'
                   : liveStream
                     ? `${liveStream.streamerName} is currently broadcasting live`
                     : 'Stream desktop, app, or tab audio live over WebRTC'}
               </p>
-              <p className="text-xs text-[#9CA3AF] leading-relaxed">
-                Share any desktop player, browser tab, DJ software, or virtual audio device in
-                stereo with low-latency peer-to-peer WebRTC. Listeners tune in immediately without
-                needing an account on your music app.
+              <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
+                Share any desktop player, Mini Web Player (Apple Music, TIDAL, Spotify), or tab in
+                pure stereo audio (~128 kbps). Screen video is dropped immediately after you pick a
+                source—nobody sees your screen and zero video bandwidth is used.
               </p>
             </div>
 
@@ -739,7 +800,7 @@ export function AddMediaBar({
                     type="button"
                     disabled={!canControl}
                     onClick={() => onStartBroadcast('display_audio')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap disabled:opacity-45"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors whitespace-nowrap disabled:opacity-45"
                   >
                     <MonitorUp className="w-3.5 h-3.5" />
                     <span>Share Desktop / Tab Audio</span>
@@ -748,7 +809,7 @@ export function AddMediaBar({
                     type="button"
                     disabled={!canControl}
                     onClick={() => onStartBroadcast('audio_input')}
-                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.09] rounded-lg transition-colors whitespace-nowrap disabled:opacity-45"
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border-strong)] rounded-lg transition-colors whitespace-nowrap disabled:opacity-45"
                   >
                     <Mic className="w-3.5 h-3.5" />
                     <span>Share Audio Input</span>
@@ -756,10 +817,10 @@ export function AddMediaBar({
                   <button
                     type="button"
                     onClick={onOpenMiniPlayers}
-                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#14171F] hover:bg-[#1E222D] border border-white/[0.09] rounded-lg transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border-strong)] rounded-lg transition-colors whitespace-nowrap"
                   >
-                    <AppWindow className="w-3.5 h-3.5 text-[#FB923C]" />
-                    <span>Mini Web Players</span>
+                    <AppWindow className="w-3.5 h-3.5 text-[var(--sr-accent-text)]" />
+                    <span>Open Mini Player</span>
                   </button>
                 </>
               )}
@@ -767,14 +828,14 @@ export function AddMediaBar({
           </div>
 
           {streamError && (
-            <p role="alert" className="text-xs text-[#F87171]">
+            <p role="alert" className="text-xs text-[var(--sr-danger)]">
               {streamError}
             </p>
           )}
         </div>
       )}
 
-      {/* Tab 4: Paste Link */}
+      {/* Tab 5: Paste Link */}
       {activeTab === 'link' && (
         <div className="space-y-3">
           <form
@@ -792,13 +853,13 @@ export function AddMediaBar({
                 if (linkError) setLinkError(null);
               }}
               placeholder="Paste a YouTube, Spotify, Apple Music, or SoundCloud link..."
-              className="flex-1 min-w-0 px-3.5 py-2.5 text-sm text-white placeholder-[#6B7280] bg-[#0B0C0F] border border-white/[0.1] rounded-lg focus:outline-none focus:border-[#F97316]"
+              className="flex-1 min-w-0 px-3.5 py-2.5 text-sm text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded-lg focus:outline-none focus:border-[var(--sr-accent)]"
             />
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="submit"
                 disabled={resolving}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.09] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border-strong)] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
               >
                 {resolving ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -812,7 +873,7 @@ export function AddMediaBar({
                   type="button"
                   disabled={resolving}
                   onClick={() => handleResolveUrl(true)}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-medium text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   <span>Play Now</span>
@@ -822,12 +883,12 @@ export function AddMediaBar({
           </form>
 
           {linkError && (
-            <p role="alert" className="text-xs text-[#F87171]">
+            <p role="alert" className="text-xs text-[var(--sr-danger)]">
               {linkError}
             </p>
           )}
 
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#9CA3AF]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--sr-text-muted)]">
             <span>Quick add:</span>
             {SAMPLE_LINKS.map((sample) => (
               <button
@@ -835,7 +896,7 @@ export function AddMediaBar({
                 type="button"
                 disabled={resolving}
                 onClick={() => handleResolveUrl(false, sample.url)}
-                className="text-[#D1D5DB] hover:text-[#FB923C] underline underline-offset-4 decoration-white/20 hover:decoration-[#FB923C] transition-colors whitespace-nowrap"
+                className="text-[var(--sr-text-secondary)] hover:text-[var(--sr-accent-text)] underline underline-offset-4 decoration-[var(--sr-border-strong)] hover:decoration-[var(--sr-accent)] transition-colors whitespace-nowrap"
               >
                 {sample.label}
               </button>
@@ -844,7 +905,7 @@ export function AddMediaBar({
         </div>
       )}
 
-      {/* Tab 5: Upload Local Audio */}
+      {/* Tab 6: Upload Local Audio */}
       {activeTab === 'upload' && (
         <div className="space-y-2.5">
           <div
@@ -860,15 +921,15 @@ export function AddMediaBar({
             }}
             className={`flex flex-col sm:flex-row items-center justify-between gap-4 px-5 py-5 rounded-lg border border-dashed transition-colors ${
               isDragOver
-                ? 'border-[#F97316] bg-[#F97316]/10'
-                : 'border-white/[0.14] bg-[#0B0C0F]'
+                ? 'border-[var(--sr-accent)] bg-[var(--sr-accent-soft)]'
+                : 'border-[var(--sr-border-strong)] bg-[var(--sr-bg-inset)]'
             }`}
           >
             <div>
-              <p className="text-sm font-medium text-white">
+              <p className="text-sm font-medium text-[var(--sr-text-primary)]">
                 Drop an audio file to stream directly to this room
               </p>
-              <p className="text-xs text-[#9CA3AF] mt-0.5">
+              <p className="text-xs text-[var(--sr-text-muted)] mt-0.5">
                 Supports MP3, WAV, M4A, OGG, and FLAC up to 15 MB. Plays in full real-time sync for
                 all listeners.
               </p>
@@ -885,7 +946,7 @@ export function AddMediaBar({
                 type="button"
                 disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
               >
                 {uploading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -898,7 +959,7 @@ export function AddMediaBar({
           </div>
 
           {uploadError && (
-            <p role="alert" className="text-xs text-[#F87171]">
+            <p role="alert" className="text-xs text-[var(--sr-danger)]">
               {uploadError}
             </p>
           )}

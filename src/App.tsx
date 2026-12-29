@@ -53,6 +53,7 @@ import {
   isP2pHostMode,
   needsDesktopServerSetup,
 } from './lib/serverConfig';
+import { applyTheme, getSavedTheme, type AppThemeId } from './lib/themeService';
 import { updaterService, type UpdaterState } from './services/updaterService';
 import {
   closeWindow,
@@ -103,6 +104,7 @@ export default function App() {
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [stageView, setStageView] = useState<'auto' | 'live' | 'queue'>('auto');
   const [windowMaximized, setWindowMaximized] = useState(false);
+  const [theme, setTheme] = useState<AppThemeId>(() => getSavedTheme());
   const [updaterState, setUpdaterState] = useState<UpdaterState>(() => updaterService.getState());
 
   // Unified master dock state
@@ -272,6 +274,11 @@ export default function App() {
   const handleChangeUserAvatar = useCallback((nextAvatar: string | null) => {
     setUserAvatar(nextAvatar);
     saveLocalUserAvatar(nextAvatar);
+  }, []);
+
+  const handleChangeTheme = useCallback((nextTheme: AppThemeId) => {
+    applyTheme(nextTheme);
+    setTheme(nextTheme);
   }, []);
 
   const handleEnterRoom = useCallback(
@@ -444,11 +451,11 @@ export default function App() {
   const showingLiveStage = hasLiveStream && stageView !== 'queue';
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#090A0D] text-[#F3F4F6]">
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--sr-bg-app)] text-[var(--sr-text-primary)]">
       {/* Native-Style Frameless Desktop Titlebar (44px) with Window Controls */}
       <header
         data-tauri-drag-region
-        className="h-11 shrink-0 bg-[#0B0C10] border-b border-white/[0.08] pl-3.5 pr-0 flex items-center justify-between gap-4 select-none z-30"
+        className="h-11 shrink-0 bg-[var(--sr-bg-shell)] border-b border-[var(--sr-border)] pl-3.5 pr-0 flex items-center justify-between gap-4 select-none z-30"
       >
         {/* Zone 1: App Title + Active Room Breadcrumb */}
         <div className="flex items-center gap-2.5 min-w-0">
@@ -456,7 +463,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileNavOpen((v) => !v)}
             aria-label="Toggle rooms sidebar"
-            className="md:hidden w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-white hover:bg-white/[0.06]"
+            className="md:hidden w-8 h-8 inline-flex items-center justify-center rounded-md text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)]"
           >
             {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
@@ -464,21 +471,21 @@ export default function App() {
           <button
             type="button"
             onClick={handleSelectHome}
-            className="inline-flex items-center gap-2 font-display text-sm font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 font-display text-sm font-bold tracking-tight text-[var(--sr-text-primary)] whitespace-nowrap shrink-0"
           >
             <img src="/icon.svg" alt="" className="w-4 h-4 rounded-sm" />
             <span>Soundroom</span>
           </button>
 
           {activeRoomCode && (
-            <div className="hidden sm:flex items-center gap-2 text-xs text-[#9CA3AF] min-w-0">
-              <span className="text-[#4B5563]" aria-hidden="true">
+            <div className="hidden sm:flex items-center gap-2 text-xs text-[var(--sr-text-muted)] min-w-0">
+              <span className="text-[var(--sr-text-subtle)]" aria-hidden="true">
                 /
               </span>
-              <span className="text-[#E5E7EB] font-medium truncate max-w-[220px]">
+              <span className="text-[var(--sr-text-primary)] font-medium truncate max-w-[220px]">
                 {roomState?.settings.name || `Room ${activeRoomCode}`}
               </span>
-              <span className="font-mono text-[11px] tabular-nums text-[#6B7280] shrink-0">
+              <span className="font-mono text-[11px] tabular-nums text-[var(--sr-text-muted)] shrink-0">
                 {activeRoomCode}
               </span>
             </div>
@@ -488,19 +495,19 @@ export default function App() {
         {/* Zone 2: Live Connection Status (Draggable Spacer) */}
         <div
           data-tauri-drag-region
-          className="hidden md:flex flex-1 items-center justify-center gap-5 text-xs text-[#9CA3AF] h-full"
+          className="hidden md:flex flex-1 items-center justify-center gap-5 text-xs text-[var(--sr-text-muted)] h-full"
         >
           {activeRoomCode && (
             <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
               {connectionState === 'connected' ? (
                 <>
-                  <Wifi className="w-3.5 h-3.5 text-[#34D399]" />
-                  <span className="text-[#D1D5DB]">Connected</span>
+                  <Wifi className="w-3.5 h-3.5 text-[var(--sr-success)]" />
+                  <span className="text-[var(--sr-text-secondary)]">Connected</span>
                 </>
               ) : (
                 <>
-                  <WifiOff className="w-3.5 h-3.5 text-[#FBBF24]" />
-                  <span className="text-[#FBBF24]">
+                  <WifiOff className="w-3.5 h-3.5 text-[var(--sr-warning)]" />
+                  <span className="text-[var(--sr-warning)]">
                     {connectionState === 'connecting' ? 'Connecting...' : 'Reconnecting...'}
                   </span>
                 </>
@@ -516,7 +523,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleCopyInvite}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 {copiedInvite ? (
                   <>
@@ -534,7 +541,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setCreateModalOpen(true)}
-                className="px-3 py-1.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 New Room
               </button>
@@ -542,13 +549,13 @@ export default function App() {
           </div>
 
           {/* Native Desktop Window Controls: Minimize, Maximize/Restore, Close */}
-          <div className="flex items-center h-full border-l border-white/[0.07]">
+          <div className="flex items-center h-full border-l border-[var(--sr-border)]">
             <button
               type="button"
               onClick={() => void minimizeWindow()}
               aria-label="Minimize window"
               title="Minimize"
-              className="w-11 h-full inline-flex items-center justify-center text-[#9CA3AF] hover:text-white hover:bg-white/[0.07] transition-colors"
+              className="w-11 h-full inline-flex items-center justify-center text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-subtle-hover)] transition-colors"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
@@ -557,7 +564,7 @@ export default function App() {
               onClick={() => void toggleMaximizeWindow().then(setWindowMaximized)}
               aria-label={windowMaximized ? 'Restore window' : 'Maximize window'}
               title={windowMaximized ? 'Restore' : 'Maximize'}
-              className="w-11 h-full inline-flex items-center justify-center text-[#9CA3AF] hover:text-white hover:bg-white/[0.07] transition-colors"
+              className="w-11 h-full inline-flex items-center justify-center text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-subtle-hover)] transition-colors"
             >
               {windowMaximized ? (
                 <Copy className="w-3 h-3" />
@@ -570,7 +577,7 @@ export default function App() {
               onClick={() => void closeWindow()}
               aria-label="Close window"
               title="Close"
-              className="w-11 h-full inline-flex items-center justify-center text-[#9CA3AF] hover:text-white hover:bg-[#E81123] transition-colors"
+              className="w-11 h-full inline-flex items-center justify-center text-[var(--sr-text-muted)] hover:text-white hover:bg-[#E81123] transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -584,6 +591,9 @@ export default function App() {
         <div className="hidden md:block h-full shrink-0">
           <DesktopSidebar
             activeRoomCode={activeRoomCode}
+            activeRoomName={roomState?.settings.name ?? null}
+            activeListenerCount={roomState?.users.length}
+            activeIsHost={isHost}
             lastRoom={lastRoom}
             guideActive={guideOpen}
             publicRooms={publicRooms}
@@ -615,6 +625,9 @@ export default function App() {
             <div className="h-full shadow-2xl">
               <DesktopSidebar
                 activeRoomCode={activeRoomCode}
+                activeRoomName={roomState?.settings.name ?? null}
+                activeListenerCount={roomState?.users.length}
+                activeIsHost={isHost}
                 lastRoom={lastRoom}
                 guideActive={guideOpen}
                 publicRooms={publicRooms}
@@ -689,33 +702,34 @@ export default function App() {
               onRejoinLastRoom={handleRejoinLastRoom}
               onClearLastRoom={handleClearLastRoom}
               onOpenCreateModal={() => setCreateModalOpen(true)}
-              onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
               onOpenSpotifyModal={() => setSpotifyModalOpen(true)}
               onOpenGuide={handleOpenGuide}
             />
           )
         ) : joinGate ? (
-          <div className="flex-1 min-w-0 h-full flex items-center justify-center p-6 bg-[#0F1116]">
-            <div className="w-full max-w-md bg-[#14171F] border border-white/[0.1] rounded-xl p-6 space-y-4 text-center">
-              <div className="w-12 h-12 mx-auto rounded-xl bg-[#0B0C10] border border-white/[0.08] flex items-center justify-center">
+          <div className="flex-1 min-w-0 h-full flex items-center justify-center p-6 bg-[var(--sr-bg-workspace)]">
+            <div className="w-full max-w-md bg-[var(--sr-bg-panel)] border border-[var(--sr-border-strong)] rounded-xl p-6 space-y-4 text-center">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] flex items-center justify-center">
                 {joinGate.kind === 'passcode' ? (
-                  <KeyRound className="w-5 h-5 text-[#F97316]" />
+                  <KeyRound className="w-5 h-5 text-[var(--sr-accent)]" />
                 ) : joinGate.kind === 'waiting' ? (
-                  <Loader2 className="w-5 h-5 text-[#34D399] animate-spin" />
+                  <Loader2 className="w-5 h-5 text-[var(--sr-success)] animate-spin" />
                 ) : (
-                  <ShieldAlert className="w-5 h-5 text-[#F87171]" />
+                  <ShieldAlert className="w-5 h-5 text-[var(--sr-danger)]" />
                 )}
               </div>
 
               <div className="space-y-1">
-                <h2 className="text-base font-semibold text-white">
+                <h2 className="text-base font-semibold text-[var(--sr-text-primary)]">
                   {joinGate.kind === 'passcode'
                     ? `Passcode Required · ${activeRoomCode}`
                     : joinGate.kind === 'waiting'
                       ? `Waiting for Host Approval · ${activeRoomCode}`
                       : `Access Restricted · ${activeRoomCode}`}
                 </h2>
-                <p className="text-xs text-[#9CA3AF] leading-relaxed">{joinGate.message}</p>
+                <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
+                  {joinGate.message}
+                </p>
               </div>
 
               {joinGate.kind === 'passcode' && (
@@ -735,20 +749,20 @@ export default function App() {
                     value={passcodeInput}
                     onChange={(e) => setPasscodeInput(e.target.value)}
                     placeholder="Enter room passcode..."
-                    className="w-full px-3.5 py-2.5 text-sm text-white placeholder-[#6B7280] bg-[#0B0C10] border border-white/[0.1] rounded-lg focus:outline-none focus:border-[#F97316] disabled:opacity-50"
+                    className="w-full px-3.5 py-2.5 text-sm text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded-lg focus:outline-none focus:border-[var(--sr-accent)] disabled:opacity-50"
                   />
                   <div className="flex items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={handleSelectHome}
-                      className="px-3.5 py-2 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#1D202A] rounded-lg transition-colors"
+                      className="px-3.5 py-2 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] rounded-lg transition-colors"
                     >
                       Back
                     </button>
                     <button
                       type="submit"
                       disabled={!passcodeInput.trim() || joinGate.reason === 'rate_limited'}
-                      className="px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors disabled:opacity-50"
+                      className="px-4 py-2 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors disabled:opacity-50"
                     >
                       Unlock Room
                     </button>
@@ -764,7 +778,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setConnectNonce((n) => n + 1)}
-                        className="px-4 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
+                        className="px-4 py-2 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors"
                       >
                         Try Again
                       </button>
@@ -772,7 +786,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleSelectHome}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1D202A] hover:bg-[#272B38] border border-white/[0.08] rounded-lg transition-colors"
+                    className="px-4 py-2 text-xs font-semibold text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-lg transition-colors"
                   >
                     {joinGate.kind === 'waiting' ? 'Cancel & Return Home' : 'Return to Home'}
                   </button>
@@ -781,25 +795,25 @@ export default function App() {
             </div>
           </div>
         ) : !roomState ? (
-          <div className="flex-1 min-w-0 h-full flex items-center justify-center p-6 bg-[#0F1116]">
-            <div className="w-full max-w-md bg-[#14171F] border border-white/[0.1] rounded-xl p-6 space-y-4 text-center">
-              <div className="w-12 h-12 mx-auto rounded-xl bg-[#0B0C10] border border-white/[0.08] flex items-center justify-center">
-                <Loader2 className="w-5 h-5 text-[#F97316] animate-spin" />
+          <div className="flex-1 min-w-0 h-full flex items-center justify-center p-6 bg-[var(--sr-bg-workspace)]">
+            <div className="w-full max-w-md bg-[var(--sr-bg-panel)] border border-[var(--sr-border-strong)] rounded-xl p-6 space-y-4 text-center">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-[var(--sr-bg-inset)] border border-[var(--sr-border)] flex items-center justify-center">
+                <Loader2 className="w-5 h-5 text-[var(--sr-accent)] animate-spin" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-base font-semibold text-white">
+                <h2 className="text-base font-semibold text-[var(--sr-text-primary)]">
                   {pendingRoomMeta?.p2pRole === 'host'
                     ? `Opening Room · ${activeRoomCode}`
                     : `Connecting to Room · ${activeRoomCode}`}
                 </h2>
-                <p className="text-xs text-[#9CA3AF] leading-relaxed">
+                <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
                   {connectionDetail ||
                     (pendingRoomMeta?.p2pRole === 'host'
                       ? 'Registering peer-hosted room...'
                       : 'Establishing connection with room host...')}
                 </p>
                 {socketError && (
-                  <p role="alert" className="text-xs text-[#FCA5A5] pt-1">
+                  <p role="alert" className="text-xs text-[var(--sr-danger)] pt-1">
                     {socketError}
                   </p>
                 )}
@@ -808,14 +822,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setConnectNonce((n) => n + 1)}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#1D202A] hover:bg-[#272B38] border border-white/[0.08] rounded-lg transition-colors"
+                  className="px-4 py-2 text-xs font-semibold text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-lg transition-colors"
                 >
                   Retry
                 </button>
                 <button
                   type="button"
                   onClick={handleSelectHome}
-                  className="px-4 py-2 text-xs font-medium text-[#9CA3AF] hover:text-white bg-[#14161C] hover:bg-[#1D202A] border border-white/[0.07] rounded-lg transition-colors"
+                  className="px-4 py-2 text-xs font-medium text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-inset)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] rounded-lg transition-colors"
                 >
                   Cancel
                 </button>
@@ -823,22 +837,22 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <div className="flex-1 min-w-0 h-full flex flex-col lg:flex-row overflow-hidden bg-[#0F1116]">
-            {/* Center Stage & Media Deck (Independently Scrollable) */}
-            <main className="flex-1 min-w-0 h-full overflow-y-auto p-4 space-y-4">
-              {/* Studio Action Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-1">
+          <div className="flex-1 min-w-0 h-full flex flex-col lg:flex-row overflow-hidden bg-[var(--sr-bg-workspace)]">
+            {/* Search-First Center Workspace: Compact Stage Top + Full-Height Search/Radio Below */}
+            <main className="flex-1 min-w-0 min-h-0 flex flex-col gap-3 p-4 overflow-y-auto lg:overflow-hidden">
+              {/* Compact Room Header & Live Broadcast Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <h1 className="font-display text-base font-semibold text-white truncate">
+                  <h1 className="font-display text-base font-semibold text-[var(--sr-text-primary)] truncate">
                     {roomState?.settings.name || `Room ${activeRoomCode}`}
                   </h1>
-                  <span className="font-mono text-xs tabular-nums text-[#6B7280] shrink-0">
+                  <span className="font-mono text-xs tabular-nums text-[var(--sr-text-muted)] shrink-0">
                     {activeRoomCode}
                   </span>
                   {roomState?.settings.isLocked && (
                     <span
                       title="Room is locked to new listeners"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F87171] shrink-0"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--sr-danger)] shrink-0"
                     >
                       <Lock className="w-3 h-3" />
                       <span>Locked</span>
@@ -847,7 +861,7 @@ export default function App() {
                   {roomState?.settings.hasPasscode && (
                     <span
                       title="Passcode protected"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#34D399] shrink-0"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--sr-success)] shrink-0"
                     >
                       <ShieldCheck className="w-3 h-3" />
                       <span>Passcode</span>
@@ -856,7 +870,7 @@ export default function App() {
                   {roomState?.settings.requireApproval && (
                     <span
                       title="Host approves every new listener"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#FB923C] shrink-0"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--sr-accent-text)] shrink-0"
                     >
                       <UserCheck className="w-3 h-3" />
                       <span>Approval</span>
@@ -866,17 +880,17 @@ export default function App() {
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {hasLiveStream && (
-                    <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0C10] rounded-md border border-white/[0.08]">
+                    <div className="flex items-center gap-0.5 p-0.5 bg-[var(--sr-bg-inset)] rounded-md border border-[var(--sr-border)]">
                       <button
                         type="button"
                         onClick={() => setStageView('live')}
                         className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                           showingLiveStage
-                            ? 'bg-[#1F232C] text-white'
-                            : 'text-[#9CA3AF] hover:text-white'
+                            ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                            : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
                         }`}
                       >
-                        <Radio className="w-3 h-3 text-[#F97316]" />
+                        <Radio className="w-3 h-3 text-[var(--sr-accent)]" />
                         <span>Live Stream</span>
                       </button>
                       <button
@@ -884,8 +898,8 @@ export default function App() {
                         onClick={() => setStageView('queue')}
                         className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                           !showingLiveStage
-                            ? 'bg-[#1F232C] text-white'
-                            : 'text-[#9CA3AF] hover:text-white'
+                            ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                            : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
                         }`}
                       >
                         Queue Deck
@@ -908,16 +922,16 @@ export default function App() {
                         type="button"
                         disabled={!canControl}
                         onClick={() => webrtc.startBroadcast('display_audio')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.09] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border-strong)] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
                       >
-                        <MonitorUp className="w-3.5 h-3.5 text-[#FB923C]" />
+                        <MonitorUp className="w-3.5 h-3.5 text-[var(--sr-accent-text)]" />
                         <span>Stream Desktop Audio</span>
                       </button>
                       <button
                         type="button"
                         disabled={!canControl}
                         onClick={() => webrtc.startBroadcast('audio_input')}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.09] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
                       >
                         <Mic className="w-3.5 h-3.5" />
                         <span>Audio Input</span>
@@ -930,59 +944,60 @@ export default function App() {
               {socketError && (
                 <div
                   role="alert"
-                  className="px-3.5 py-2 text-xs text-[#FCA5A5] bg-[#1F1215] border border-[#EF4444]/30 rounded-lg"
+                  className="px-3.5 py-2 text-xs text-[var(--sr-danger)] bg-[var(--sr-danger)]/10 border border-[var(--sr-danger)]/30 rounded-lg shrink-0"
                 >
                   {socketError}
                 </div>
               )}
 
-              {showingLiveStage && roomState?.liveStream ? (
-                <WebRtcLiveStage
-                  liveStream={roomState.liveStream}
-                  isBroadcasting={webrtc.isBroadcasting}
-                  localStream={webrtc.localStream}
-                  remoteStream={webrtc.remoteStream}
-                  connectedListenerCount={webrtc.connectedListenerCount}
-                  peerStatus={webrtc.peerStatus}
-                  volume={volume}
-                  muted={muted}
-                  reactions={reactions}
-                  onStopBroadcast={webrtc.stopBroadcast}
-                  onReconnect={webrtc.reconnectStream}
-                />
-              ) : (
-                <HybridStagePlayer
-                  track={currentTrack}
-                  playback={
-                    roomState?.playback ?? {
-                      currentTrackId: null,
-                      isPlaying: false,
-                      positionSec: 0,
-                      updatedAtMs: Date.now(),
+              {/* Compact Collapsible Now Playing Banner */}
+              <div className="shrink-0">
+                {showingLiveStage && roomState?.liveStream ? (
+                  <WebRtcLiveStage
+                    liveStream={roomState.liveStream}
+                    isBroadcasting={webrtc.isBroadcasting}
+                    localStream={webrtc.localStream}
+                    remoteStream={webrtc.remoteStream}
+                    connectedListenerCount={webrtc.connectedListenerCount}
+                    peerStatus={webrtc.peerStatus}
+                    volume={volume}
+                    muted={muted}
+                    reactions={reactions}
+                    onStopBroadcast={webrtc.stopBroadcast}
+                    onReconnect={webrtc.reconnectStream}
+                  />
+                ) : (
+                  <HybridStagePlayer
+                    track={currentTrack}
+                    playback={
+                      roomState?.playback ?? {
+                        currentTrackId: null,
+                        isPlaying: false,
+                        positionSec: 0,
+                        updatedAtMs: Date.now(),
+                      }
                     }
-                  }
-                  clockOffsetMs={clockOffsetMs}
-                  canControl={canControl}
-                  volume={volume}
-                  muted={muted}
-                  resyncNonce={resyncNonce}
-                  spotifyAuth={spotifyAuth.status}
-                  getSpotifyToken={spotifyAuth.getAccessToken}
-                  reactions={reactions}
-                  onProgress={handleProgress}
-                  onPlaybackChange={updatePlayback}
-                  onNext={nextTrack}
-                  onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
-                  onFocusAddTrack={() => {
-                    addMediaInputRef.current?.focus();
-                    addMediaInputRef.current?.scrollIntoView({
-                      behavior: 'smooth',
-                      block: 'center',
-                    });
-                  }}
-                />
-              )}
+                    clockOffsetMs={clockOffsetMs}
+                    canControl={canControl}
+                    hostOnlyControls={Boolean(roomState?.settings.hostOnlyControls)}
+                    volume={volume}
+                    muted={muted}
+                    resyncNonce={resyncNonce}
+                    spotifyAuth={spotifyAuth.status}
+                    getSpotifyToken={spotifyAuth.getAccessToken}
+                    reactions={reactions}
+                    onProgress={handleProgress}
+                    onPlaybackChange={updatePlayback}
+                    onNext={nextTrack}
+                    onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
+                    onFocusAddTrack={() => {
+                      addMediaInputRef.current?.focus();
+                    }}
+                  />
+                )}
+              </div>
 
+              {/* Search-First Workspace filling the remaining viewport */}
               <AddMediaBar
                 roomCode={activeRoomCode}
                 canControl={canControl}
@@ -997,7 +1012,6 @@ export default function App() {
                 onStopBroadcast={webrtc.stopBroadcast}
                 onOpenConnectSpotify={() => setSpotifyModalOpen(true)}
                 onOpenMiniPlayers={() => setMiniPlayerModalOpen(true)}
-                onOpenGuide={handleOpenGuide}
               />
             </main>
 
@@ -1044,6 +1058,7 @@ export default function App() {
           displayPos={displayPos}
           durationSec={durationSec}
           canControl={canControl}
+          hostOnlyControls={Boolean(roomState?.settings.hostOnlyControls)}
           volume={volume}
           muted={muted}
           onTogglePlay={handleTogglePlay}
@@ -1108,12 +1123,14 @@ export default function App() {
         open={settingsModalOpen}
         userName={userName}
         userAvatar={userAvatar}
+        theme={theme}
         updaterState={updaterState}
         p2pHostMode={p2pHostMode}
         serverBaseUrl={serverBaseUrl}
         onClose={() => setSettingsModalOpen(false)}
         onChangeUserName={handleChangeUserName}
         onChangeUserAvatar={handleChangeUserAvatar}
+        onChangeTheme={handleChangeTheme}
         onOpenUpdatesModal={() => setUpdatesModalOpen(true)}
       />
 

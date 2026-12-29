@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AppWindow,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Compass,
   Disc3,
   Hash,
@@ -18,6 +20,9 @@ import type { PublicRoomSummary, SpotifyAuthStatus } from '../types';
 
 interface DesktopSidebarProps {
   activeRoomCode: string | null;
+  activeRoomName?: string | null;
+  activeListenerCount?: number;
+  activeIsHost?: boolean;
   lastRoom: LastRoomRecord | null;
   guideActive: boolean;
   publicRooms: PublicRoomSummary[];
@@ -42,6 +47,9 @@ interface DesktopSidebarProps {
 
 export function DesktopSidebar({
   activeRoomCode,
+  activeRoomName,
+  activeListenerCount,
+  activeIsHost,
   lastRoom,
   guideActive,
   publicRooms,
@@ -64,6 +72,12 @@ export function DesktopSidebar({
   onOpenSettingsModal,
 }: DesktopSidebarProps) {
   const [quickCode, setQuickCode] = useState('');
+  const [activeRoomsOpen, setActiveRoomsOpen] = useState(activeRoomCode === null);
+
+  // Collapse Active Rooms automatically when entering a room to keep the left rail focused
+  useEffect(() => {
+    setActiveRoomsOpen(activeRoomCode === null);
+  }, [activeRoomCode]);
 
   const handleQuickJoin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,16 +88,16 @@ export function DesktopSidebar({
   };
 
   return (
-    <aside className="w-[248px] shrink-0 h-full flex flex-col bg-[#0D0E12] border-r border-white/[0.08] select-none">
-      {/* Primary Desktop Navigation */}
-      <div className="p-3 space-y-1 border-b border-white/[0.06]">
+    <aside className="w-[244px] shrink-0 h-full flex flex-col bg-[var(--sr-bg-rail)] border-r border-[var(--sr-border)] select-none">
+      {/* Primary Navigation (Single canonical home for Mini Web Players & Platform Guide) */}
+      <div className="p-3 space-y-1 border-b border-[var(--sr-border)]">
         <button
           type="button"
           onClick={onSelectHome}
           className={`w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium rounded-md transition-colors ${
             activeRoomCode === null && !guideActive
-              ? 'bg-white/[0.08] text-white'
-              : 'text-[#9CA3AF] hover:text-white hover:bg-white/[0.04]'
+              ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+              : 'text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-subtle-hover)]'
           }`}
         >
           <Compass className="w-4 h-4 shrink-0" />
@@ -92,11 +106,20 @@ export function DesktopSidebar({
 
         <button
           type="button"
+          onClick={onOpenMiniPlayers}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-subtle-hover)] rounded-md transition-colors"
+        >
+          <AppWindow className="w-4 h-4 shrink-0 text-[var(--sr-accent-text)]" />
+          <span className="truncate">Mini Web Players</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onSelectGuide}
           className={`w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium rounded-md transition-colors ${
             guideActive
-              ? 'bg-white/[0.08] text-white'
-              : 'text-[#9CA3AF] hover:text-white hover:bg-white/[0.04]'
+              ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+              : 'text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-subtle-hover)]'
           }`}
         >
           <BookOpen className="w-4 h-4 shrink-0" />
@@ -105,28 +128,19 @@ export function DesktopSidebar({
 
         <button
           type="button"
-          onClick={onOpenMiniPlayers}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium text-[#D1D5DB] hover:text-white hover:bg-white/[0.04] rounded-md transition-colors"
-        >
-          <AppWindow className="w-4 h-4 shrink-0 text-[#FB923C]" />
-          <span className="truncate">Mini Web Players</span>
-        </button>
-
-        <button
-          type="button"
           onClick={onOpenCreateModal}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium text-[#D1D5DB] hover:text-white hover:bg-white/[0.04] rounded-md transition-colors"
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-subtle-hover)] rounded-md transition-colors"
         >
-          <Plus className="w-4 h-4 shrink-0 text-[#F97316]" />
+          <Plus className="w-4 h-4 shrink-0 text-[var(--sr-accent)]" />
           <span className="truncate">New Listening Room</span>
         </button>
       </div>
 
       {/* Quick Join Room Code Input */}
-      <div className="px-3 py-3 border-b border-white/[0.06]">
+      <div className="px-3 py-3 border-b border-[var(--sr-border)]">
         <form onSubmit={handleQuickJoin} className="flex items-center gap-1.5">
           <div className="relative flex-1 min-w-0">
-            <Hash className="w-3.5 h-3.5 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Hash className="w-3.5 h-3.5 text-[var(--sr-text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={quickCode}
@@ -134,36 +148,64 @@ export function DesktopSidebar({
               onChange={(e) => setQuickCode(e.target.value.toUpperCase())}
               placeholder="Join code"
               aria-label="Join room by code"
-              className="w-full pl-7 pr-2 py-1.5 font-mono text-xs uppercase tracking-wider text-white placeholder-[#6B7280] bg-[#14161C] border border-white/[0.08] rounded-md focus:outline-none focus:border-[#F97316]"
+              className="w-full pl-7 pr-2 py-1.5 font-mono text-xs uppercase tracking-wider text-[var(--sr-text-primary)] placeholder-[var(--sr-text-subtle)] bg-[var(--sr-bg-inset)] border border-[var(--sr-border-strong)] rounded-md focus:outline-none focus:border-[var(--sr-accent)]"
             />
           </div>
           <button
             type="submit"
             disabled={quickCode.trim().length < 4}
-            className="px-2.5 py-1.5 text-xs font-medium text-white bg-[#1F232C] hover:bg-[#2A2F3B] rounded-md transition-colors whitespace-nowrap disabled:opacity-35"
+            className="px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap disabled:opacity-40"
           >
             Go
           </button>
         </form>
       </div>
 
+      {/* Compact Current Room Session Status */}
+      {activeRoomCode && (
+        <div className="px-3 py-2.5 border-b border-[var(--sr-border)]">
+          <div className="px-2.5 py-2 rounded-md bg-[var(--sr-bg-panel)] border border-[var(--sr-border)]">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--sr-success)]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--sr-success)]" />
+                <span>In Session</span>
+              </span>
+              <span className="font-mono text-[10px] text-[var(--sr-text-muted)]">
+                {activeRoomCode}
+              </span>
+            </div>
+            <p className="text-xs font-semibold text-[var(--sr-text-primary)] truncate mt-1">
+              {activeRoomName || activeRoomCode}
+            </p>
+            <p className="text-[11px] text-[var(--sr-text-muted)] mt-0.5 tabular-nums">
+              {activeIsHost ? 'Host' : 'Listener'}
+              {typeof activeListenerCount === 'number'
+                ? ` · ${activeListenerCount} ${activeListenerCount === 1 ? 'person' : 'people'}`
+                : ''}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Last Room Quick Return */}
       {lastRoom && activeRoomCode !== lastRoom.code && (
-        <div className="px-3 py-2.5 border-b border-white/[0.06]">
+        <div className="px-3 py-2.5 border-b border-[var(--sr-border)]">
           <button
             type="button"
             onClick={onRejoinLastRoom}
-            className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-md bg-[#14171F] hover:bg-[#1C202B] border border-[#F97316]/30 transition-colors"
+            className="w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-md bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-accent)]/35 transition-colors"
           >
-            <History className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
+            <History className="w-3.5 h-3.5 text-[var(--sr-accent-text)] shrink-0" />
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-1.5">
-                <span className="text-xs font-semibold text-white truncate">{lastRoom.name}</span>
-                <span className="font-mono text-[10px] text-[#FB923C] shrink-0">
+                <span className="text-xs font-semibold text-[var(--sr-text-primary)] truncate">
+                  {lastRoom.name}
+                </span>
+                <span className="font-mono text-[10px] text-[var(--sr-accent-text)] shrink-0">
                   {lastRoom.code}
                 </span>
               </div>
-              <p className="text-[11px] text-[#9CA3AF] truncate">
+              <p className="text-[11px] text-[var(--sr-text-muted)] truncate">
                 {p2pHostMode && lastRoom.p2pRole === 'host'
                   ? 'Reopen last room as Host'
                   : 'Rejoin last room'}
@@ -173,75 +215,95 @@ export function DesktopSidebar({
         </div>
       )}
 
-      {/* Channels / Active Rooms List */}
-      <div className="flex-1 overflow-y-auto px-2 py-3 space-y-1">
-        <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-medium text-[#6B7280]">
-          <span>Active Rooms</span>
-          <span className="font-mono tabular-nums">{publicRooms.length}</span>
-        </div>
+      {/* Collapsible Active Rooms List */}
+      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1">
+        <button
+          type="button"
+          onClick={() => setActiveRoomsOpen((prev) => !prev)}
+          aria-expanded={activeRoomsOpen}
+          className="w-full px-2 py-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] rounded-md hover:bg-[var(--sr-bg-subtle-hover)] transition-colors"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            {activeRoomsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+            <span>Active Rooms</span>
+          </span>
+          <span className="font-mono tabular-nums text-[var(--sr-text-secondary)]">
+            {publicRooms.length}
+          </span>
+        </button>
 
-        {publicRooms.length === 0 ? (
-          <p className="px-2 py-3 text-xs text-[#6B7280]">
-            {p2pHostMode
-              ? 'Host a room or enter a friend’s code above.'
-              : 'No open rooms yet.'}
-          </p>
-        ) : (
-          publicRooms.map((room) => {
-            const isActive = activeRoomCode === room.code;
-            return (
-              <button
-                key={room.code}
-                type="button"
-                onClick={() => onEnterRoom(room.code)}
-                className={`w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-md transition-colors ${
-                  isActive
-                    ? 'bg-[#1A1D24] text-white'
-                    : 'text-[#9CA3AF] hover:text-white hover:bg-white/[0.04]'
-                }`}
-              >
-                {room.hasLiveStream ? (
-                  <Radio className="w-3.5 h-3.5 text-[#F97316] shrink-0" />
-                ) : (
-                  <Disc3
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      isActive ? 'text-[#FB923C]' : 'text-[#6B7280]'
+        {activeRoomsOpen && (
+          <div className="space-y-1 pt-0.5">
+            {publicRooms.length === 0 ? (
+              <p className="px-2.5 py-2 text-xs text-[var(--sr-text-muted)] leading-relaxed">
+                {p2pHostMode
+                  ? 'Host a room or enter a friend’s code above.'
+                  : 'No open rooms yet.'}
+              </p>
+            ) : (
+              publicRooms.map((room) => {
+                const isActive = activeRoomCode === room.code;
+                return (
+                  <button
+                    key={room.code}
+                    type="button"
+                    onClick={() => onEnterRoom(room.code)}
+                    className={`w-full text-left flex items-center gap-2.5 px-2.5 py-2 rounded-md transition-colors ${
+                      isActive
+                        ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                        : 'text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-subtle-hover)]'
                     }`}
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[13px] font-medium truncate">{room.name}</span>
-                    <span className="inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums text-[#6B7280] shrink-0">
-                      <Headphones className="w-2.5 h-2.5" />
-                      {room.listenerCount}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#6B7280] truncate">
-                    {room.hasLiveStream
-                      ? `Live · ${room.liveStreamerName}`
-                      : room.currentTrackTitle || room.code}
-                  </p>
-                </div>
-              </button>
-            );
-          })
+                  >
+                    {room.hasLiveStream ? (
+                      <Radio className="w-3.5 h-3.5 text-[var(--sr-accent)] shrink-0" />
+                    ) : (
+                      <Disc3
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isActive
+                            ? 'text-[var(--sr-accent-text)]'
+                            : 'text-[var(--sr-text-muted)]'
+                        }`}
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[13px] font-medium truncate">{room.name}</span>
+                        <span className="inline-flex items-center gap-0.5 font-mono text-[11px] tabular-nums text-[var(--sr-text-muted)] shrink-0">
+                          <Headphones className="w-2.5 h-2.5" />
+                          {room.listenerCount}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[var(--sr-text-muted)] truncate">
+                        {room.hasLiveStream
+                          ? `Live · ${room.liveStreamerName}`
+                          : room.currentTrackTitle || room.code}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
         )}
       </div>
 
-      {/* Bottom Desktop Account & Platform Dock (Discord / Spotify Style) */}
-      <div className="p-3 border-t border-white/[0.08] bg-[#0B0C10] space-y-2">
+      {/* Bottom Desktop Account & Platform Dock */}
+      <div className="p-3 border-t border-[var(--sr-border)] bg-[var(--sr-bg-shell)] space-y-2">
         <button
           type="button"
           onClick={onOpenSpotifyModal}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[#14161C] hover:bg-[#1C1F27] border border-white/[0.07] rounded-md transition-colors"
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border border-[var(--sr-border)] rounded-md transition-colors"
         >
-          <span className="text-[#D1D5DB] truncate">
+          <span className="text-[var(--sr-text-secondary)] truncate">
             {spotifyAuth.connected
               ? `Spotify · ${spotifyAuth.displayName || 'Connected'}`
               : 'Spotify PKCE'}
           </span>
-          <span className="text-[11px] text-[#FB923C] whitespace-nowrap shrink-0">
+          <span className="text-[11px] font-medium text-[var(--sr-accent-text)] whitespace-nowrap shrink-0">
             {spotifyAuth.connected ? 'Manage' : 'Connect'}
           </span>
         </button>
@@ -249,14 +311,16 @@ export function DesktopSidebar({
         <button
           type="button"
           onClick={onOpenServerModal}
-          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[#14161C] hover:bg-[#1C1F27] border rounded-md transition-colors ${
-            needsServerSetup ? 'border-[#F97316]/50' : 'border-white/[0.07]'
+          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[var(--sr-bg-panel)] hover:bg-[var(--sr-bg-control)] border rounded-md transition-colors ${
+            needsServerSetup ? 'border-[var(--sr-accent)]/60' : 'border-[var(--sr-border)]'
           }`}
         >
-          <span className="inline-flex items-center gap-1.5 text-[#D1D5DB] truncate">
+          <span className="inline-flex items-center gap-1.5 text-[var(--sr-text-secondary)] truncate">
             <Server
               className={`w-3 h-3 shrink-0 ${
-                needsServerSetup ? 'text-[#FB923C]' : 'text-[#9CA3AF]'
+                needsServerSetup
+                  ? 'text-[var(--sr-accent-text)]'
+                  : 'text-[var(--sr-text-muted)]'
               }`}
             />
             <span className="truncate">Hosting</span>
@@ -264,10 +328,10 @@ export function DesktopSidebar({
           <span
             className={`font-mono text-[11px] truncate max-w-[100px] ${
               needsServerSetup
-                ? 'text-[#FB923C] font-semibold'
+                ? 'text-[var(--sr-accent-text)] font-semibold'
                 : p2pHostMode
-                  ? 'text-[#34D399]'
-                  : 'text-[#6B7280]'
+                  ? 'text-[var(--sr-success)]'
+                  : 'text-[var(--sr-text-muted)]'
             }`}
           >
             {needsServerSetup
@@ -284,13 +348,13 @@ export function DesktopSidebar({
           <button
             type="button"
             onClick={onOpenUpdatesModal}
-            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[#10B981]/20 hover:bg-[#10B981]/30 border border-[#34D399]/60 rounded-md transition-colors shadow-[0_0_12px_rgba(16,185,129,0.2)]"
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-[#10B981]/15 hover:bg-[#10B981]/25 border border-[var(--sr-success)]/50 rounded-md transition-colors"
           >
-            <span className="inline-flex items-center gap-1.5 text-[#ECFDF5] font-semibold truncate">
-              <RefreshCw className="w-3 h-3 text-[#34D399] shrink-0" />
+            <span className="inline-flex items-center gap-1.5 text-[var(--sr-text-primary)] font-semibold truncate">
+              <RefreshCw className="w-3 h-3 text-[var(--sr-success)] shrink-0" />
               <span className="truncate">Update Available</span>
             </span>
-            <span className="font-mono text-[11px] tabular-nums font-semibold text-[#34D399] whitespace-nowrap shrink-0">
+            <span className="font-mono text-[11px] tabular-nums font-semibold text-[var(--sr-success)] whitespace-nowrap shrink-0">
               Install
             </span>
           </button>
@@ -300,11 +364,11 @@ export function DesktopSidebar({
           type="button"
           onClick={onOpenSettingsModal}
           aria-label="Open Settings"
-          title="Settings (Display Name & Version)"
-          className="w-full flex items-center justify-between gap-2 p-1.5 -mx-1.5 rounded-lg hover:bg-white/[0.05] transition-colors text-left"
+          title="Settings, Theme & Version"
+          className="w-full flex items-center justify-between gap-2 p-1.5 -mx-1.5 rounded-lg hover:bg-[var(--sr-bg-subtle-hover)] transition-colors text-left"
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full overflow-hidden bg-[#F97316] text-[#0B0C0F] flex items-center justify-center text-xs font-bold shrink-0">
+            <div className="w-8 h-8 rounded-full overflow-hidden bg-[var(--sr-accent)] text-[var(--sr-accent-fg)] flex items-center justify-center text-xs font-bold shrink-0">
               {userAvatar ? (
                 <img src={userAvatar} alt={userName} className="w-full h-full object-cover" />
               ) : (
@@ -312,11 +376,15 @@ export function DesktopSidebar({
               )}
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-white truncate">{userName}</p>
-              <p className="text-[11px] text-[#6B7280] truncate">Settings &amp; Version</p>
+              <p className="text-xs font-semibold text-[var(--sr-text-primary)] truncate">
+                {userName}
+              </p>
+              <p className="text-[11px] text-[var(--sr-text-muted)] truncate">
+                Settings &amp; Theme
+              </p>
             </div>
           </div>
-          <span className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] shrink-0">
+          <span className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[var(--sr-text-muted)] shrink-0">
             <Settings2 className="w-3.5 h-3.5" />
           </span>
         </button>

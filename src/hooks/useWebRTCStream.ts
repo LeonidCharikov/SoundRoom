@@ -7,6 +7,31 @@ const RTC_CONFIG: RTCConfiguration = getRtcConfig();
 
 export type BroadcastCaptureMode = 'display_audio' | 'audio_input';
 
+/**
+ * Enable stereo music mode (~128 kbps) on the Opus audio payload in WebRTC SDP
+ * so desktop audio (Apple Music, Spotify, TIDAL) sounds clear at minimal bandwidth.
+ */
+function enhanceOpusStereoSdp(sdp: string | undefined): string | undefined {
+  if (!sdp) return sdp;
+  const opusMatch = /a=rtpmap:(\d+)\s+opus\/48000\/2/i.exec(sdp);
+  if (!opusMatch) return sdp;
+  const pt = opusMatch[1];
+  const fmtpRe = new RegExp(`(a=fmtp:${pt}\\s+[^\\r\\n]+)`, 'i');
+  if (fmtpRe.test(sdp)) {
+    return sdp.replace(fmtpRe, (line) => {
+      let updated = line;
+      if (!updated.includes('stereo=')) updated += ';stereo=1';
+      if (!updated.includes('sprop-stereo=')) updated += ';sprop-stereo=1';
+      if (!updated.includes('maxaveragebitrate=')) updated += ';maxaveragebitrate=128000';
+      return updated;
+    });
+  }
+  return sdp.replace(
+    new RegExp(`(a=rtpmap:${pt}\\s+opus\\/48000\\/2[^\\r\\n]*)`, 'i'),
+    `$1\r\na=fmtp:${pt} minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=128000`,
+  );
+}
+
 interface UseWebRTCStreamOptions {
   userId: string;
   liveStream: LiveStreamInfo | null;
@@ -109,31 +134,48 @@ export function useWebRTCStream({
             setStreamError('Screen & tab audio sharing is not supported in this browser.');
             return;
           }
-          stream = await navigator.mediaDevices.getDisplayMedia({
-            video: true,
+          // Chromium/WebView2 requires video:true in the picker to unlock system/tab audio capture.
+          // We request minimal 1fps video during the picker and immediately drop & stop the video
+          // track so ZERO screen video is ever encoded or sent over the network.
+          const captured = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+              width: { ideal: 1 },
+              height: { ideal: 1 },
+              frameRate: { max: 1 },
+            },
             audio: {
               echoCancellation: false,
               noiseSuppression: false,
               autoGainControl: false,
+              channelCount: 2,
             },
           });
-          const audioTracks = stream.getAudioTracks();
+          const audioTracks = captured.getAudioTracks();
+          const videoTracks = captured.getVideoTracks();
+          const rawLabel = videoTracks[0]?.label || audioTracks[0]?.label || '';
+
           if (audioTracks.length === 0) {
-            for (const t of stream.getTracks()) t.stop();
+            for (const t of captured.getTracks()) t.stop();
             setStreamError(
               'No audio track was shared. Enable "Share tab audio" or "Share system audio" in the picker.',
             );
             return;
           }
-          sourceLabel = stream.getVideoTracks()[0]?.label
-            ? `Live: ${stream.getVideoTracks()[0].label}`
-            : 'Live System / Tab Audio';
+
+          // Stop video capture right away so nobody sees your screen and zero video bandwidth is used
+          for (const vt of videoTracks) {
+            vt.stop();
+          }
+
+          stream = new MediaStream(audioTracks);
+          sourceLabel = rawLabel ? `Audio Only: ${rawLabel}` : 'Live Desktop Audio (Audio Only)';
         } else {
           stream = await navigator.mediaDevices.getUserMedia({
             audio: {
               echoCancellation: false,
               noiseSuppression: false,
               autoGainControl: false,
+              channelCount: 2,
             },
             video: false,
           });
@@ -152,7 +194,7 @@ export function useWebRTCStream({
         setLocalStream(stream);
         setIsBroadcasting(true);
 
-        const primaryTrack = stream.getVideoTracks()[0] ?? stream.getAudioTracks()[0];
+        const primaryTrack = stream.getAudioTracks()[0] ?? stream.getVideoTracks()[0];
         if (primaryTrack) {
           primaryTrack.addEventListener('ended', () => {
             stopBroadcast();
@@ -162,7 +204,7 @@ export function useWebRTCStream({
         sendSignal({
           type: 'webrtc:start',
           sourceLabel,
-          hasVideo: stream.getVideoTracks().length > 0,
+          hasVideo: false,
         });
       } catch (err) {
         if (err instanceof DOMException && err.name === 'NotAllowedError') {
@@ -191,8 +233,17 @@ export function useWebRTCStream({
         const pc = new RTCPeerConnection(RTC_CONFIG);
         broadcasterPeersRef.current.set(signal.fromUserId, pc);
 
-        for (const track of stream.getTracks()) {
-          pc.addTrack(track, stream);
+        for (const track of stream.getAudioTracks()) {
+          const sender = pc.addTrack(track, stream);
+          try {
+            const params = sender.getParameters();
+            if (params.encodings && params.encodings.length > 0) {
+              params.encodings[0].maxBitrate = 128_000;
+              void sender.setParameters(params).catch(() => {});
+            }
+          } catch {
+            // Ignore browsers without sender bitrate tuning
+          }
         }
 
         pc.onicecandidate = (event) => {
@@ -214,7 +265,11 @@ export function useWebRTCStream({
 
         try {
           const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
+          const stereoOffer: RTCSessionDescriptionInit = {
+            type: offer.type,
+            sdp: enhanceOpusStereoSdp(offer.sdp),
+          };
+          await pc.setLocalDescription(stereoOffer);
           if (pc.localDescription) {
             sendSignal({
               type: 'webrtc:offer',

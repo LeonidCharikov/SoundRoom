@@ -2,6 +2,9 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 import { isTauriOrigin } from './lib/serverConfig';
+import { initTheme } from './lib/themeService';
+
+initTheme();
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   if (isTauriOrigin()) {

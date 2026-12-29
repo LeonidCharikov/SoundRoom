@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, Music, Play, Radio, RefreshCw } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Music,
+  Play,
+  Radio,
+  RefreshCw,
+} from 'lucide-react';
 import {
   DEFAULT_TRACK_ART,
   STAGE_AMBIENT_IMAGE,
@@ -116,6 +124,7 @@ interface HybridStagePlayerProps {
   playback: PlaybackState;
   clockOffsetMs: number;
   canControl: boolean;
+  hostOnlyControls?: boolean;
   volume: number;
   muted: boolean;
   resyncNonce: number;
@@ -141,6 +150,7 @@ export function HybridStagePlayer({
   playback,
   clockOffsetMs,
   canControl,
+  hostOnlyControls = false,
   volume,
   muted,
   resyncNonce,
@@ -155,6 +165,7 @@ export function HybridStagePlayer({
 }: HybridStagePlayerProps) {
   const [displayPos, setDisplayPos] = useState(0);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [stageExpanded, setStageExpanded] = useState(false);
   const [appleMode, setAppleMode] = useState<'preview' | 'embed'>('preview');
   const [spotifyMode, setSpotifyMode] = useState<'sdk' | 'embed'>('sdk');
   const [spotifyDeviceId, setSpotifyDeviceId] = useState<string | null>(null);
@@ -831,80 +842,357 @@ export function HybridStagePlayer({
       ? isSafeHttpsUrl(track.artworkUrl) ?? DEFAULT_TRACK_ART
       : DEFAULT_TRACK_ART;
 
+  const isEmbedOnlyTrack = Boolean(
+    track &&
+      ((track.platform === 'spotify' && !usesSpotifySdk) ||
+        (track.platform === 'apple_music' && appleMode === 'embed') ||
+        track.platform === 'soundcloud'),
+  );
+
+  const syncStatusLabel = !track
+    ? 'Ready'
+    : track.platform === 'radio'
+      ? radioStreamStatus === 'error'
+        ? 'Stream unavailable'
+        : !playback.isPlaying
+          ? 'Paused for room'
+          : radioStreamStatus === 'playing'
+            ? 'On Air · Live Radio'
+            : 'Tuning live stream...'
+      : isEmbedOnlyTrack
+        ? 'Local embed player'
+        : playback.isPlaying
+          ? hostOnlyControls
+            ? 'Room synced · Host controls'
+            : 'Room synced · Shared controls'
+          : hostOnlyControls
+            ? 'Paused · Host controls'
+            : 'Paused for room';
+
+  const isLiveIndicatorActive = Boolean(
+    track &&
+      playback.isPlaying &&
+      (track.platform === 'radio' ? radioStreamStatus === 'playing' : !isEmbedOnlyTrack),
+  );
+
   return (
-    <section className="flex flex-col bg-[#14171F] border border-white/[0.08] rounded-xl overflow-hidden">
-      {/* Compact Stage Header */}
-      <div className="flex items-center justify-between gap-4 px-4 py-2.5 border-b border-white/[0.07] bg-[#111319]">
-        <div className="min-w-0 flex-1">
-          {track ? (
-            <div className="flex items-center gap-2 text-xs text-[#9CA3AF] truncate">
-              <span className="font-semibold text-white truncate">{track.title}</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{track.artist}</span>
-              <span aria-hidden="true">·</span>
-              <span className="whitespace-nowrap">{getPlatformLabel(track.platform)}</span>
-              <span aria-hidden="true">·</span>
-              <span className="whitespace-nowrap text-[#FB923C]">
-                {getSyncModeLabel(track.syncCapability, spotifyPremiumReady)}
-              </span>
-            </div>
-          ) : (
-            <span className="text-xs text-[#9CA3AF]">
-              Stage ready — stream desktop audio via WebRTC or queue any track below
-            </span>
-          )}
-        </div>
+    <section className="relative flex flex-col bg-[var(--sr-bg-panel)] border border-[var(--sr-border)] rounded-xl overflow-hidden shrink-0">
+      {/* Persistent audio element mounted across Compact <-> Expand toggles */}
+      {usesHtmlAudio && safeAudioUrl && track && (
+        <audio
+          ref={audioRef}
+          key={`${track.id}-${safeAudioUrl}`}
+          src={resolveMediaAssetUrl(safeAudioUrl) ?? undefined}
+          preload={track.platform === 'radio' ? 'none' : 'auto'}
+          onLoadedMetadata={(e) => {
+            const el = e.currentTarget;
+            if (track.platform !== 'radio') {
+              const target = computeTargetPosition(playbackRef.current);
+              if (target > 0.5 && target < (el.duration || Infinity)) {
+                el.currentTime = target;
+              }
+            }
+            if (playbackRef.current.isPlaying) {
+              el.play()
+                .then(() => {
+                  setAutoplayBlocked(false);
+                  if (track.platform === 'radio') setRadioStreamStatus('playing');
+                })
+                .catch(() => setAutoplayBlocked(true));
+            }
+          }}
+          onPlaying={() => {
+            setAutoplayBlocked(false);
+            if (track.platform === 'radio') setRadioStreamStatus('playing');
+          }}
+          onWaiting={() => {
+            if (track.platform === 'radio') setRadioStreamStatus('connecting');
+          }}
+          onError={() => {
+            if (track.platform === 'radio') setRadioStreamStatus('error');
+          }}
+          onEnded={() => {
+            if (track.platform !== 'radio') onNext(track.id);
+          }}
+        />
+      )}
 
-        <div className="flex items-center gap-2 shrink-0">
-          {track?.platform === 'apple_music' && track.audioUrl && track.embedUrl && (
-            <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0C10] rounded-md border border-white/[0.08]">
+      {/* Compact Now Playing Banner (80–100px tall) OR Expanded Stage Layout */}
+      <div className={stageExpanded ? 'flex flex-col' : 'flex items-center gap-3.5 px-4 py-3 min-h-[84px]'}>
+        {/* Stable YouTube container slot: toggling Compact <-> Expand resizes in place with zero iframe reload */}
+        {isYouTube && (
+          <div
+            className={
+              stageExpanded
+                ? 'relative w-full aspect-video max-h-[44vh] bg-[#090A0D] overflow-hidden border-b border-[var(--sr-border)]'
+                : 'relative w-28 h-16 rounded-md overflow-hidden bg-black border border-[var(--sr-border)] shrink-0'
+            }
+          >
+            <div ref={ytContainerRef} className="w-full h-full" />
+          </div>
+        )}
+
+        {/* Expanded Visual Stage for Non-YouTube Tracks */}
+        {stageExpanded && !isYouTube && (
+          <div className="relative w-full aspect-video max-h-[42vh] bg-[#090A0D] overflow-hidden border-b border-[var(--sr-border)]">
+            {!track ? (
+              <div className="relative w-full h-full flex flex-col justify-end p-6">
+                <img
+                  src={STAGE_AMBIENT_IMAGE}
+                  alt="Acoustic studio backdrop"
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover opacity-55"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/60 to-transparent" />
+                <div className="relative z-10 max-w-md space-y-2">
+                  <h3 className="text-lg font-semibold text-white">Deck idle</h3>
+                  <p className="text-xs text-[#D1D5DB] leading-relaxed">
+                    Search YouTube, tune live global radio, or start an audio-only desktop stream
+                    below.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onFocusAddTrack}
+                    className="px-3.5 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Search Music or Radio
+                  </button>
+                </div>
+              </div>
+            ) : usesHtmlAudio ? (
+              <div className="relative w-full h-full flex items-center justify-center p-6">
+                <img
+                  src={STAGE_AMBIENT_IMAGE}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover opacity-30"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
+                <div className="relative z-10 flex items-center gap-6 max-w-xl w-full">
+                  <div className="w-28 h-28 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24] flex items-center justify-center">
+                    {track.platform === 'radio' && (!track.artworkUrl || artworkFailed) ? (
+                      <Radio className="w-10 h-10 text-[#F97316]" />
+                    ) : (
+                      <img
+                        src={artworkSrc}
+                        alt={track.title}
+                        referrerPolicy="no-referrer"
+                        onError={() => setArtworkFailed(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-[#FB923C] font-medium mb-1">{syncStatusLabel}</p>
+                    <h3 className="text-lg font-semibold text-white truncate">{track.title}</h3>
+                    <p className="text-sm text-[#D1D5DB] truncate">{track.artist}</p>
+                  </div>
+                </div>
+              </div>
+            ) : track.platform === 'spotify' && usesSpotifySdk ? (
+              <div className="relative w-full h-full flex items-center justify-center p-6">
+                <img
+                  src={STAGE_AMBIENT_IMAGE}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover opacity-30"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/80 to-[#090A0D]/55" />
+                <div className="relative z-10 flex items-center gap-6 max-w-xl w-full">
+                  <div className="w-28 h-28 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24]">
+                    <img
+                      src={artworkSrc}
+                      alt={track.title}
+                      referrerPolicy="no-referrer"
+                      onError={() => setArtworkFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-[#34D399] font-medium mb-1">
+                      Spotify PKCE SDK · {spotifyDeviceId ? 'Device Ready' : 'Connecting...'}
+                    </p>
+                    <h3 className="text-lg font-semibold text-white truncate">{track.title}</h3>
+                    <p className="text-sm text-[#D1D5DB] truncate">{track.artist}</p>
+                    {spotifySdkError && (
+                      <p className="text-xs text-[#FBBF24] mt-2">{spotifySdkError}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : safeEmbedUrl ? (
+              <div className="w-full h-full flex flex-col justify-between p-4 bg-[#0B0C10]">
+                <div className="flex-1 flex items-center justify-center">
+                  <iframe
+                    key={safeEmbedUrl}
+                    src={safeEmbedUrl}
+                    title={track.title}
+                    className="w-full max-w-2xl h-full rounded-lg border-0 bg-transparent"
+                    allow="autoplay *; clipboard-write; encrypted-media *; fullscreen *; picture-in-picture"
+                    referrerPolicy="no-referrer"
+                    sandbox={
+                      track.platform === 'apple_music'
+                        ? 'allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation'
+                        : undefined
+                    }
+                  />
+                </div>
+                {track.platform === 'spotify' && !spotifyPremiumReady && (
+                  <div className="mt-2 flex items-center justify-between gap-3 pt-2 border-t border-white/[0.08] text-xs text-[#9CA3AF]">
+                    <span>Connect Spotify Premium via PKCE for automatic room-wide sync.</span>
+                    <button
+                      type="button"
+                      onClick={onOpenConnectSpotify}
+                      className="text-[#FB923C] hover:text-white font-medium whitespace-nowrap"
+                    >
+                      Spotify PKCE
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="w-full h-full flex items-center justify-center text-xs text-[#9CA3AF]">
+                <Music className="w-4 h-4 mr-2" />
+                <span>Media source ready</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Compact Now Playing Metadata & Controls Row (also acts as footer bar when expanded) */}
+        <div
+          className={
+            stageExpanded
+              ? 'flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-[var(--sr-bg-panel-header)]'
+              : 'flex-1 min-w-0 flex items-center justify-between gap-3'
+          }
+        >
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            {/* Compact artwork tile (shown when not expanded and not YouTube which already shows live mini video) */}
+            {!stageExpanded && !isYouTube && (
+              <div className="w-14 h-14 rounded-lg overflow-hidden border border-[var(--sr-border)] bg-[var(--sr-bg-control)] flex items-center justify-center shrink-0">
+                {!track ? (
+                  <Music className="w-5 h-5 text-[var(--sr-text-muted)]" />
+                ) : track.platform === 'radio' && (!track.artworkUrl || artworkFailed) ? (
+                  <Radio className="w-6 h-6 text-[var(--sr-accent)]" />
+                ) : (
+                  <img
+                    src={artworkSrc}
+                    alt={track.title}
+                    referrerPolicy="no-referrer"
+                    onError={() => setArtworkFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                )}
+              </div>
+            )}
+
+            <div className="min-w-0 flex-1">
+              {track ? (
+                <>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h3 className="text-sm font-semibold text-[var(--sr-text-primary)] truncate">
+                      {track.title}
+                    </h3>
+                    {isLiveIndicatorActive && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--sr-success)] shrink-0">
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--sr-success)]"
+                          aria-hidden="true"
+                        />
+                        <span>{track.platform === 'radio' ? 'LIVE' : 'SYNC'}</span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--sr-text-muted)] mt-0.5">
+                    <span className="truncate max-w-[220px]">{track.artist}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap">{getPlatformLabel(track.platform)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap text-[var(--sr-accent-text)] font-medium">
+                      {syncStatusLabel}
+                    </span>
+                    {!isYouTube && !usesHtmlAudio && !usesSpotifySdk && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="whitespace-nowrap text-[var(--sr-text-secondary)]">
+                          {getSyncModeLabel(track.syncCapability, spotifyPremiumReady)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {spotifySdkError && usesSpotifySdk && (
+                    <p className="text-[11px] text-[var(--sr-warning)] mt-0.5 truncate">
+                      {spotifySdkError}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <h3 className="text-sm font-semibold text-[var(--sr-text-primary)]">
+                    Now Playing — Deck idle
+                  </h3>
+                  <p className="text-xs text-[var(--sr-text-muted)] truncate mt-0.5">
+                    Search music, tune live global radio, or press{' '}
+                    <kbd className="font-mono text-[11px] text-[var(--sr-text-secondary)]">/</kbd>{' '}
+                    to jump straight to search.
+                  </p>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Right Controls: Autoplay unblock, Radio reconnect, Mode toggles, Source, Compact/Expand */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {autoplayBlocked && track && (
               <button
                 type="button"
-                onClick={() => setAppleMode('preview')}
-                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                  appleMode === 'preview'
-                    ? 'bg-[#1F232C] text-white'
-                    : 'text-[#9CA3AF] hover:text-white'
-                }`}
+                onClick={handleForceResync}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-md transition-colors whitespace-nowrap"
               >
-                Synced Preview
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>
+                  {track.platform === 'radio'
+                    ? 'Join Live Radio'
+                    : `Join Audio (${formatDuration(displayPos)})`}
+                </span>
               </button>
+            )}
+
+            {track?.platform === 'radio' && radioStreamStatus === 'error' && (
               <button
                 type="button"
-                onClick={() => setAppleMode('embed')}
-                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                  appleMode === 'embed'
-                    ? 'bg-[#1F232C] text-white'
-                    : 'text-[#9CA3AF] hover:text-white'
-                }`}
+                onClick={handleForceResync}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap"
               >
-                Apple Embed
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reconnect</span>
               </button>
-            </div>
-          )}
+            )}
 
-          {track?.platform === 'spotify' &&
-            spotifyPremiumReady &&
-            track.spotifyUri?.startsWith('spotify:track:') && (
-              <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0C10] rounded-md border border-white/[0.08]">
+            {track?.platform === 'apple_music' && track.audioUrl && track.embedUrl && (
+              <div className="flex items-center gap-0.5 p-0.5 bg-[var(--sr-bg-inset)] rounded-md border border-[var(--sr-border)]">
                 <button
                   type="button"
-                  onClick={() => setSpotifyMode('sdk')}
+                  onClick={() => setAppleMode('preview')}
                   className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                    spotifyMode === 'sdk'
-                      ? 'bg-[#1F232C] text-white'
-                      : 'text-[#9CA3AF] hover:text-white'
+                    appleMode === 'preview'
+                      ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                      : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
                   }`}
                 >
-                  Live SDK
+                  Preview
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSpotifyMode('embed')}
+                  onClick={() => {
+                    setAppleMode('embed');
+                    setStageExpanded(true);
+                  }}
                   className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
-                    spotifyMode === 'embed'
-                      ? 'bg-[#1F232C] text-white'
-                      : 'text-[#9CA3AF] hover:text-white'
+                    appleMode === 'embed'
+                      ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                      : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
                   }`}
                 >
                   Embed
@@ -912,268 +1200,109 @@ export function HybridStagePlayer({
               </div>
             )}
 
-          {safeSourceUrl && safeSourceUrl.startsWith('https://') && (
-            <a
-              href={safeSourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D25] hover:bg-[#232732] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
-            >
-              <span>Source</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
-          )}
-        </div>
-      </div>
-
-      {/* Main 16:9 Stage Viewport */}
-      <div className="relative w-full aspect-video max-h-[52vh] bg-[#090A0D] overflow-hidden">
-        {!track ? (
-          <div className="relative w-full h-full flex flex-col justify-end p-6">
-            <img
-              src={STAGE_AMBIENT_IMAGE}
-              alt="Acoustic studio backdrop"
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-55"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/60 to-transparent" />
-            <div className="relative z-10 max-w-md space-y-2.5">
-              <h3 className="text-lg font-semibold text-white">Deck idle</h3>
-              <p className="text-xs text-[#D1D5DB] leading-relaxed">
-                Start a live WebRTC desktop broadcast from the toolbar above, or paste a YouTube,
-                Spotify, Apple Music, or SoundCloud link below.
-              </p>
-              <button
-                type="button"
-                onClick={onFocusAddTrack}
-                className="px-3.5 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap"
-              >
-                Add Track to Deck
-              </button>
-            </div>
-          </div>
-        ) : isYouTube ? (
-          <div ref={ytContainerRef} className="w-full h-full" />
-        ) : usesHtmlAudio ? (
-          <div className="relative w-full h-full flex items-center justify-center p-6">
-            <img
-              src={STAGE_AMBIENT_IMAGE}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="absolute inset-0 w-full h-full object-cover opacity-30"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/75 to-[#090A0D]/55" />
-            <div className="relative z-10 flex items-center gap-6 max-w-xl w-full">
-              <div className="w-32 h-32 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24] flex items-center justify-center">
-                {track.platform === 'radio' && (!track.artworkUrl || artworkFailed) ? (
-                  <Radio className="w-10 h-10 text-[#F97316]" />
-                ) : (
-                  <img
-                    src={artworkSrc}
-                    alt={track.title}
-                    referrerPolicy="no-referrer"
-                    onError={() => setArtworkFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-xs text-[#FB923C] font-medium mb-1">
-                  {track.platform === 'radio'
-                    ? `Live Radio · ${
-                        radioStreamStatus === 'error'
-                          ? 'Stream unavailable'
-                          : !playback.isPlaying
-                            ? 'Paused'
-                            : radioStreamStatus === 'playing'
-                              ? 'On Air'
-                              : 'Tuning live stream...'
-                      }`
-                    : track.platform === 'apple_music'
-                      ? 'Apple Music · Synced Preview'
-                      : 'Room Audio Stream · Full Sync'}
-                </p>
-                <h3 className="text-lg font-semibold text-white truncate">{track.title}</h3>
-                <p className="text-sm text-[#D1D5DB] truncate">{track.artist}</p>
-                {track.platform === 'radio' && radioStreamStatus === 'error' && (
-                  <div className="mt-3 flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={handleForceResync}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.1] rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Reconnect Stream</span>
-                    </button>
-                    <span className="text-[11px] text-[#9CA3AF]">
-                      Station stream may be offline or geo-restricted.
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-            <audio
-              ref={audioRef}
-              key={`${track.id}-${safeAudioUrl}`}
-              src={resolveMediaAssetUrl(safeAudioUrl) ?? undefined}
-              preload={track.platform === 'radio' ? 'none' : 'auto'}
-              onLoadedMetadata={(e) => {
-                const el = e.currentTarget;
-                if (track.platform !== 'radio') {
-                  const target = computeTargetPosition(playbackRef.current);
-                  if (target > 0.5 && target < (el.duration || Infinity)) {
-                    el.currentTime = target;
-                  }
-                }
-                if (playbackRef.current.isPlaying) {
-                  el.play()
-                    .then(() => {
-                      setAutoplayBlocked(false);
-                      if (track.platform === 'radio') setRadioStreamStatus('playing');
-                    })
-                    .catch(() => setAutoplayBlocked(true));
-                }
-              }}
-              onPlaying={() => {
-                setAutoplayBlocked(false);
-                if (track.platform === 'radio') setRadioStreamStatus('playing');
-              }}
-              onWaiting={() => {
-                if (track.platform === 'radio') setRadioStreamStatus('connecting');
-              }}
-              onError={() => {
-                if (track.platform === 'radio') setRadioStreamStatus('error');
-              }}
-              onEnded={() => {
-                if (track.platform !== 'radio') onNext(track.id);
-              }}
-            />
-          </div>
-        ) : track.platform === 'spotify' ? (
-          usesSpotifySdk ? (
-            <div className="relative w-full h-full flex items-center justify-center p-6">
-              <img
-                src={STAGE_AMBIENT_IMAGE}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover opacity-30"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#090A0D] via-[#090A0D]/80 to-[#090A0D]/55" />
-              <div className="relative z-10 flex items-center gap-6 max-w-xl w-full">
-                <div className="w-32 h-32 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-[#1A1D24]">
-                  <img
-                    src={artworkSrc}
-                    alt={track.title}
-                    referrerPolicy="no-referrer"
-                    onError={() => setArtworkFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs text-[#34D399] font-medium mb-1">
-                    Spotify PKCE SDK · {spotifyDeviceId ? 'Device Ready' : 'Connecting...'}
-                  </p>
-                  <h3 className="text-lg font-semibold text-white truncate">{track.title}</h3>
-                  <p className="text-sm text-[#D1D5DB] truncate">{track.artist}</p>
-                  {spotifySdkError && (
-                    <p className="text-xs text-[#FBBF24] mt-2">{spotifySdkError}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="w-full h-full flex flex-col justify-between p-4 bg-[#0B0C10]">
-              <div className="flex-1 flex items-center justify-center">
-                {safeEmbedUrl ? (
-                  <iframe
-                    key={safeEmbedUrl}
-                    src={safeEmbedUrl}
-                    title={track.title}
-                    className="w-full max-w-2xl h-full rounded-lg border-0"
-                    allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                  />
-                ) : (
-                  <div className="text-xs text-[#9CA3AF]">Unable to load Spotify embed.</div>
-                )}
-              </div>
-              {!spotifyPremiumReady && (
-                <div className="mt-2.5 flex items-center justify-between gap-3 pt-2.5 border-t border-white/[0.07] text-xs text-[#9CA3AF]">
-                  <span>Connect Spotify Premium via PKCE for automatic timestamp sync.</span>
+            {track?.platform === 'spotify' &&
+              spotifyPremiumReady &&
+              track.spotifyUri?.startsWith('spotify:track:') && (
+                <div className="flex items-center gap-0.5 p-0.5 bg-[var(--sr-bg-inset)] rounded-md border border-[var(--sr-border)]">
                   <button
                     type="button"
-                    onClick={onOpenConnectSpotify}
-                    className="text-[#FB923C] hover:text-white font-medium whitespace-nowrap"
+                    onClick={() => setSpotifyMode('sdk')}
+                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      spotifyMode === 'sdk'
+                        ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                        : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
+                    }`}
                   >
-                    Spotify PKCE
+                    SDK Sync
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpotifyMode('embed');
+                      setStageExpanded(true);
+                    }}
+                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                      spotifyMode === 'embed'
+                        ? 'bg-[var(--sr-bg-active)] text-[var(--sr-text-primary)]'
+                        : 'text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)]'
+                    }`}
+                  >
+                    Embed
                   </button>
                 </div>
               )}
-            </div>
-          )
-        ) : track.platform === 'apple_music' && safeEmbedUrl ? (
-          <div className="w-full h-full flex items-center justify-center p-4 bg-[#0B0C10]">
-            <iframe
-              key={safeEmbedUrl}
-              src={safeEmbedUrl}
-              title={track.title}
-              className="w-full max-w-2xl h-full rounded-lg border-0 bg-transparent"
-              allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
-              referrerPolicy="no-referrer"
-              sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
-            />
-          </div>
-        ) : track.platform === 'soundcloud' && safeEmbedUrl ? (
-          <div className="w-full h-full flex items-center justify-center p-4 bg-[#0B0C10]">
-            <iframe
-              key={safeEmbedUrl}
-              src={safeEmbedUrl}
-              title={track.title}
-              className="w-full max-w-2xl h-full rounded-lg border-0"
-              allow="autoplay"
-              referrerPolicy="no-referrer"
-            />
-          </div>
-        ) : (
-          <div className="w-full h-full flex items-center justify-center text-xs text-[#9CA3AF]">
-            <Music className="w-4 h-4 mr-2" />
-            <span>Media source ready</span>
-          </div>
-        )}
 
-        {autoplayBlocked && track && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#090A0D]/80 backdrop-blur-sm">
+            {safeSourceUrl && safeSourceUrl.startsWith('https://') && (
+              <a
+                href={safeSourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap"
+              >
+                <span>Source</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+
             <button
               type="button"
-              onClick={handleForceResync}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors"
+              onClick={() => setStageExpanded((v) => !v)}
+              aria-expanded={stageExpanded}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap"
             >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>
-                {track.platform === 'radio'
-                  ? 'Join Live Radio Stream'
-                  : `Join Live Audio at ${formatDuration(displayPos)}`}
-              </span>
+              {stageExpanded ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  <span>Compact</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  <span>{isEmbedOnlyTrack ? 'Open Player' : 'Expand'}</span>
+                </>
+              )}
             </button>
           </div>
-        )}
+        </div>
+      </div>
 
-        {/* Floating Live Reactions */}
-        <div className="pointer-events-none absolute right-4 bottom-3 z-30 flex flex-col items-end gap-1.5">
+      {/* Inline compact iframe strip for embed-only tracks (Spotify non-SDK, SoundCloud, Apple Embed) when collapsed */}
+      {!stageExpanded && isEmbedOnlyTrack && safeEmbedUrl && track && (
+        <div className="px-4 pb-3">
+          <iframe
+            key={safeEmbedUrl}
+            src={safeEmbedUrl}
+            title={track.title}
+            className="w-full h-[80px] rounded-lg border-0 bg-transparent"
+            allow="autoplay *; clipboard-write; encrypted-media *; fullscreen *; picture-in-picture"
+            referrerPolicy="no-referrer"
+            sandbox={
+              track.platform === 'apple_music'
+                ? 'allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation'
+                : undefined
+            }
+          />
+        </div>
+      )}
+
+      {/* Floating Live Reactions */}
+      {reactions.length > 0 && (
+        <div className="pointer-events-none absolute right-4 bottom-2 z-30 flex flex-col items-end gap-1">
           {reactions.map((rx) => (
             <div
               key={rx.id}
               className="animate-reaction flex items-center gap-1.5 text-sm font-medium text-white drop-shadow"
             >
-              <span className="text-xl" aria-hidden="true">
+              <span className="text-lg" aria-hidden="true">
                 {rx.emoji}
               </span>
-              <span className="text-xs text-white/80">{rx.userName}</span>
+              <span className="text-xs text-[var(--sr-text-primary)] bg-[var(--sr-bg-panel)]/90 px-1.5 py-0.5 rounded">
+                {rx.userName}
+              </span>
             </div>
           ))}
         </div>
-      </div>
+      )}
     </section>
   );
 }

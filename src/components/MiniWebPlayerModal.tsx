@@ -86,21 +86,24 @@ export function MiniWebPlayerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[var(--sr-scrim)] backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="mini-web-player-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-[#13151B] border border-white/[0.1] rounded-xl shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl bg-[var(--sr-bg-panel)] border border-[var(--sr-border-strong)] rounded-xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-white/[0.08]">
+        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-[var(--sr-border)]">
           <div className="flex items-center gap-2.5 min-w-0">
-            <AppWindow className="w-4 h-4 text-[#F97316] shrink-0" />
-            <h2 id="mini-web-player-title" className="text-base font-semibold text-white truncate">
+            <AppWindow className="w-4 h-4 text-[var(--sr-accent)] shrink-0" />
+            <h2
+              id="mini-web-player-title"
+              className="text-base font-semibold text-[var(--sr-text-primary)] truncate"
+            >
               Mini Web Players
             </h2>
           </div>
@@ -112,8 +115,8 @@ export function MiniWebPlayerModal({
                 onClick={() => void handleTogglePin()}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
                   alwaysOnTop
-                    ? 'bg-[#F97316]/15 text-[#FB923C] border-[#F97316]/40'
-                    : 'bg-[#0B0C0F] text-[#9CA3AF] hover:text-white border-white/[0.09]'
+                    ? 'bg-[var(--sr-accent-soft)] text-[var(--sr-accent-text)] border-[var(--sr-accent)]/40'
+                    : 'bg-[var(--sr-bg-inset)] text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] border-[var(--sr-border-strong)]'
                 }`}
               >
                 {alwaysOnTop ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
@@ -125,7 +128,7 @@ export function MiniWebPlayerModal({
               type="button"
               onClick={onClose}
               aria-label="Close Mini Web Players"
-              className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-white hover:bg-white/[0.06] transition-colors"
+              className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[var(--sr-text-muted)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -134,7 +137,7 @@ export function MiniWebPlayerModal({
 
         {/* Body */}
         <div className="p-5 space-y-4 max-h-[78vh] overflow-y-auto">
-          <p className="text-xs text-[#9CA3AF] leading-relaxed">
+          <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
             Open Apple Music, Spotify, YouTube Music, SoundCloud, TIDAL, or Deezer in a clean,
             compact window with your own saved login session—no developer keys or hidden scraping.
             {isNative
@@ -143,7 +146,7 @@ export function MiniWebPlayerModal({
           </p>
 
           {error && (
-            <p role="alert" className="text-xs text-[#F87171]">
+            <p role="alert" className="text-xs text-[var(--sr-danger)]">
               {error}
             </p>
           )}
@@ -156,7 +159,7 @@ export function MiniWebPlayerModal({
               return (
                 <div
                   key={service.id}
-                  className="flex flex-col justify-between gap-3 p-3.5 rounded-lg bg-[#0B0C0F] border border-white/[0.08]"
+                  className="flex flex-col justify-between gap-3 p-3.5 rounded-lg bg-[var(--sr-bg-inset)] border border-[var(--sr-border)]"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -166,21 +169,23 @@ export function MiniWebPlayerModal({
                           style={{ backgroundColor: service.accent }}
                           aria-hidden="true"
                         />
-                        <h3 className="text-sm font-semibold text-white truncate">
+                        <h3 className="text-sm font-semibold text-[var(--sr-text-primary)] truncate">
                           {service.name}
                         </h3>
                       </div>
-                      <span className="font-mono text-[11px] text-[#6B7280] truncate">
+                      <span className="font-mono text-[11px] text-[var(--sr-text-muted)] truncate">
                         {service.domain}
                       </span>
                     </div>
-                    <p className="text-xs text-[#9CA3AF] leading-relaxed">{service.description}</p>
+                    <p className="text-xs text-[var(--sr-text-muted)] leading-relaxed">
+                      {service.description}
+                    </p>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--sr-border-subtle)]">
                     {isNative ? (
                       <>
-                        <span className="text-[11px] text-[#9CA3AF]">
+                        <span className="text-[11px] text-[var(--sr-text-muted)]">
                           {isOpen ? 'Window open' : 'Ready to launch'}
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -189,7 +194,7 @@ export function MiniWebPlayerModal({
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleCloseService(service.id)}
-                              className="px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] hover:text-white bg-[#1A1D24] hover:bg-[#232730] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+                              className="px-2.5 py-1.5 text-xs font-medium text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
                             >
                               Close
                             </button>
@@ -200,8 +205,8 @@ export function MiniWebPlayerModal({
                             onClick={() => void handleOpenService(service.id)}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap disabled:opacity-50 ${
                               service.id === 'apple_music' || isOpen
-                                ? 'text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C]'
-                                : 'text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.08]'
+                                ? 'text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)]'
+                                : 'text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)]'
                             }`}
                           >
                             <AppWindow className="w-3.5 h-3.5" />
@@ -211,12 +216,14 @@ export function MiniWebPlayerModal({
                       </>
                     ) : (
                       <>
-                        <span className="text-[11px] text-[#6B7280]">Web browser mode</span>
+                        <span className="text-[11px] text-[var(--sr-text-muted)]">
+                          Web browser mode
+                        </span>
                         <a
                           href={service.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1F232C] hover:bg-[#2A2F3B] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--sr-text-primary)] bg-[var(--sr-bg-control)] hover:bg-[var(--sr-bg-control-hover)] border border-[var(--sr-border)] rounded-md transition-colors whitespace-nowrap"
                         >
                           <span>Open Player</span>
                           <ExternalLink className="w-3 h-3" />
@@ -230,14 +237,14 @@ export function MiniWebPlayerModal({
           </div>
 
           {inRoom && onStartDesktopStream && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[#161922] border border-white/[0.08]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-lg bg-[var(--sr-bg-inset)] border border-[var(--sr-border)]">
               <div className="min-w-0">
-                <p className="text-xs font-medium text-white">
+                <p className="text-xs font-medium text-[var(--sr-text-primary)]">
                   Want everyone in the room to hear your Mini Web Player?
                 </p>
-                <p className="text-[11px] text-[#9CA3AF]">
-                  Start a Live WebRTC desktop audio stream so friends hear full tracks with zero
-                  extra accounts.
+                <p className="text-[11px] text-[var(--sr-text-muted)]">
+                  Sends pure stereo audio only (~128 kbps)—screen video is dropped immediately so
+                  nobody sees your screen and it uses minimal internet data.
                 </p>
               </div>
               <button
@@ -247,7 +254,7 @@ export function MiniWebPlayerModal({
                   onClose();
                   onStartDesktopStream();
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0B0C0F] bg-[#F97316] hover:bg-[#FB923C] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[var(--sr-accent-fg)] bg-[var(--sr-accent)] hover:bg-[var(--sr-accent-hover)] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
               >
                 <MonitorUp className="w-3.5 h-3.5" />
                 <span>Stream Desktop Audio</span>

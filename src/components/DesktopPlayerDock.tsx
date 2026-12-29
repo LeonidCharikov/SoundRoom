@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Lock,
   Pause,
   Play,
   Radio,
@@ -21,6 +22,7 @@ interface DesktopPlayerDockProps {
   displayPos: number;
   durationSec: number;
   canControl: boolean;
+  hostOnlyControls?: boolean;
   volume: number;
   muted: boolean;
   onTogglePlay: () => void;
@@ -41,6 +43,7 @@ export function DesktopPlayerDock({
   displayPos,
   durationSec,
   canControl,
+  hostOnlyControls = false,
   volume,
   muted,
   onTogglePlay,
@@ -64,6 +67,7 @@ export function DesktopPlayerDock({
 
   const effectivePos = scrubPos !== null ? scrubPos : displayPos;
   const sliderMax = durationSec > 0 ? durationSec : Math.max(effectivePos + 10, 180);
+  const isRadio = track?.platform === 'radio';
 
   const commitScrub = () => {
     if (!isDraggingRef.current) return;
@@ -77,19 +81,19 @@ export function DesktopPlayerDock({
   };
 
   return (
-    <footer className="h-[74px] shrink-0 bg-[#0B0C10] border-t border-white/[0.08] px-4 flex items-center justify-between gap-4 select-none z-20">
+    <footer className="h-[74px] shrink-0 bg-[var(--sr-bg-shell)] border-t border-[var(--sr-border)] px-4 flex items-center justify-between gap-4 select-none z-20">
       {/* Left: Now Playing Metadata */}
-      <div className="flex items-center gap-3 w-[220px] lg:w-[280px] min-w-0 shrink-0">
+      <div className="flex items-center gap-3 w-[210px] lg:w-[276px] min-w-0 shrink-0">
         {liveStream ? (
           <>
-            <div className="w-11 h-11 rounded-md bg-[#1C1612] border border-[#F97316]/30 flex items-center justify-center shrink-0">
-              <Radio className="w-5 h-5 text-[#F97316]" />
+            <div className="w-11 h-11 rounded-md bg-[var(--sr-accent-soft)] border border-[var(--sr-accent)]/35 flex items-center justify-center shrink-0">
+              <Radio className="w-5 h-5 text-[var(--sr-accent)]" />
             </div>
             <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-white truncate">
+              <p className="text-[13px] font-semibold text-[var(--sr-text-primary)] truncate">
                 {liveStream.sourceLabel}
               </p>
-              <p className="text-[11px] text-[#FB923C] truncate">
+              <p className="text-[11px] text-[var(--sr-accent-text)] truncate">
                 WebRTC Live · {liveStream.streamerName}
               </p>
             </div>
@@ -100,11 +104,13 @@ export function DesktopPlayerDock({
               src={track.artworkUrl || DEFAULT_TRACK_ART}
               alt={track.title}
               referrerPolicy="no-referrer"
-              className="w-11 h-11 rounded-md object-cover bg-[#181B22] border border-white/[0.07] shrink-0"
+              className="w-11 h-11 rounded-md object-cover bg-[var(--sr-bg-control)] border border-[var(--sr-border)] shrink-0"
             />
             <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-white truncate">{track.title}</p>
-              <p className="text-[11px] text-[#9CA3AF] truncate">
+              <p className="text-[13px] font-semibold text-[var(--sr-text-primary)] truncate">
+                {track.title}
+              </p>
+              <p className="text-[11px] text-[var(--sr-text-muted)] truncate">
                 {track.artist} · {getPlatformLabel(track.platform)}
               </p>
             </div>
@@ -115,11 +121,15 @@ export function DesktopPlayerDock({
               src={DEFAULT_TRACK_ART}
               alt=""
               referrerPolicy="no-referrer"
-              className="w-11 h-11 rounded-md object-cover opacity-40 border border-white/[0.06] shrink-0"
+              className="w-11 h-11 rounded-md object-cover opacity-45 border border-[var(--sr-border)] shrink-0"
             />
             <div className="min-w-0">
-              <p className="text-[13px] font-medium text-[#9CA3AF] truncate">No track loaded</p>
-              <p className="text-[11px] text-[#6B7280] truncate">Queue media or start WebRTC</p>
+              <p className="text-[13px] font-medium text-[var(--sr-text-secondary)] truncate">
+                No track loaded
+              </p>
+              <p className="text-[11px] text-[var(--sr-text-muted)] truncate">
+                Search music or tune radio
+              </p>
             </div>
           </div>
         )}
@@ -129,10 +139,13 @@ export function DesktopPlayerDock({
       <div className="flex-1 max-w-xl flex flex-col items-center gap-1.5 min-w-0">
         {liveStream ? (
           <div className="flex items-center gap-3">
-            <span className="text-xs text-[#D1D5DB]">
-              {isBroadcasting
-                ? 'Broadcasting live desktop audio to the room'
-                : `Listening live to ${liveStream.streamerName} via WebRTC`}
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--sr-text-secondary)]">
+              <span className="w-2 h-2 rounded-full bg-[var(--sr-accent)] animate-pulse" />
+              <span>
+                {isBroadcasting
+                  ? 'Broadcasting live desktop audio to the room'
+                  : `Listening live to ${liveStream.streamerName} via WebRTC`}
+              </span>
             </span>
             {isBroadcasting && (
               <button
@@ -153,7 +166,8 @@ export function DesktopPlayerDock({
                 onClick={onPrev}
                 disabled={!track || !canControl}
                 aria-label="Previous track"
-                className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-white hover:bg-white/[0.06] transition-colors disabled:opacity-30"
+                title="Previous track (Shift+P)"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] transition-colors disabled:opacity-35"
               >
                 <SkipBack className="w-4 h-4" />
               </button>
@@ -161,8 +175,9 @@ export function DesktopPlayerDock({
                 type="button"
                 onClick={onTogglePlay}
                 disabled={!track || !canControl}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-                className="w-8 h-8 inline-flex items-center justify-center rounded-full bg-white hover:bg-[#F97316] text-[#0B0C0F] transition-colors disabled:opacity-30"
+                aria-label={isPlaying ? 'Pause room playback' : 'Play room playback'}
+                title={canControl ? (isPlaying ? 'Pause for room (Space)' : 'Play for room (Space)') : 'Host controls playback'}
+                className="w-8 h-8 inline-flex items-center justify-center rounded-full bg-[var(--sr-text-primary)] hover:bg-[var(--sr-accent)] text-[var(--sr-bg-shell)] hover:text-[var(--sr-accent-fg)] transition-colors disabled:opacity-35"
               >
                 {isPlaying ? (
                   <Pause className="w-4 h-4 fill-current" />
@@ -175,7 +190,8 @@ export function DesktopPlayerDock({
                 onClick={onNext}
                 disabled={!track || !canControl}
                 aria-label="Next track"
-                className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-white hover:bg-white/[0.06] transition-colors disabled:opacity-30"
+                title="Next track (Shift+N)"
+                className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] transition-colors disabled:opacity-35"
               >
                 <SkipForward className="w-4 h-4" />
               </button>
@@ -183,26 +199,26 @@ export function DesktopPlayerDock({
                 type="button"
                 onClick={onResync}
                 disabled={!track}
-                title="Snap to room timestamp"
-                aria-label="Sync now"
-                className="ml-1 w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-[#FB923C] hover:bg-white/[0.06] transition-colors disabled:opacity-30"
+                title="Resync to room clock"
+                aria-label="Resync to room clock"
+                className="ml-1 w-8 h-8 inline-flex items-center justify-center rounded-md text-[var(--sr-text-muted)] hover:text-[var(--sr-accent-text)] hover:bg-[var(--sr-bg-control)] transition-colors disabled:opacity-35"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
             </div>
 
             <div className="w-full flex items-center gap-2.5">
-              <span className="font-mono text-[11px] tabular-nums text-[#6B7280] w-10 text-right shrink-0">
-                {track?.platform === 'radio' ? 'RADIO' : formatDuration(effectivePos)}
+              <span className="font-mono text-[11px] tabular-nums text-[var(--sr-text-muted)] w-11 text-right shrink-0">
+                {isRadio ? 'RADIO' : formatDuration(effectivePos)}
               </span>
               <input
                 type="range"
                 aria-label="Playback position"
                 min={0}
-                max={track?.platform === 'radio' ? 100 : sliderMax}
+                max={isRadio ? 100 : sliderMax}
                 step={1}
-                value={track?.platform === 'radio' ? 100 : Math.min(effectivePos, sliderMax)}
-                disabled={!track || !canControl || track.platform === 'radio'}
+                value={isRadio ? 100 : Math.min(effectivePos, sliderMax)}
+                disabled={!track || !canControl || isRadio}
                 onPointerDown={() => {
                   isDraggingRef.current = true;
                 }}
@@ -218,10 +234,10 @@ export function DesktopPlayerDock({
                 onPointerUp={commitScrub}
                 onPointerCancel={commitScrub}
                 onBlur={commitScrub}
-                className="flex-1 h-1 bg-white/15 rounded-full appearance-none cursor-pointer accent-[#F97316] disabled:opacity-40"
+                className="flex-1 h-1 bg-[var(--sr-border-strong)] rounded-full appearance-none cursor-pointer accent-[var(--sr-accent)] disabled:opacity-45"
               />
-              <span className="font-mono text-[11px] tabular-nums text-[#6B7280] w-10 shrink-0">
-                {track?.platform === 'radio'
+              <span className="font-mono text-[11px] tabular-nums text-[var(--sr-text-muted)] w-11 shrink-0">
+                {isRadio
                   ? 'LIVE'
                   : durationSec > 0
                     ? formatDuration(durationSec)
@@ -232,16 +248,39 @@ export function DesktopPlayerDock({
         )}
       </div>
 
-      {/* Right: Volume Control */}
-      <div className="hidden sm:flex items-center justify-end gap-2 w-[180px] lg:w-[220px] shrink-0">
-        {!canControl && !liveStream && (
-          <span className="text-[11px] text-[#6B7280] mr-1 whitespace-nowrap">Host lock</span>
-        )}
+      {/* Right: Sync Status + Volume Control */}
+      <div className="hidden sm:flex items-center justify-end gap-2 w-[210px] lg:w-[260px] shrink-0">
+        {liveStream ? (
+          <span className="text-[11px] font-medium text-[var(--sr-accent-text)] whitespace-nowrap mr-1">
+            Live Audio
+          </span>
+        ) : !canControl ? (
+          <span
+            title="Only the room host can play, pause, or seek"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--sr-text-muted)] whitespace-nowrap mr-1"
+          >
+            <Lock className="w-3 h-3" />
+            <span>Host lock</span>
+          </span>
+        ) : track ? (
+          <span
+            title={
+              hostOnlyControls
+                ? 'Host controls playback for the room'
+                : 'Play, pause, and seek sync across everyone in the room'
+            }
+            className="hidden xl:inline-block text-[11px] font-medium text-[var(--sr-success)] whitespace-nowrap mr-1"
+          >
+            {isRadio ? 'Live Radio' : 'Room Synced'}
+          </span>
+        ) : null}
+
         <button
           type="button"
           onClick={onToggleMute}
-          aria-label={muted ? 'Unmute' : 'Mute'}
-          className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[#9CA3AF] hover:text-white hover:bg-white/[0.06] transition-colors"
+          aria-label={muted ? 'Unmute local audio' : 'Mute local audio'}
+          title={muted ? 'Unmute (M)' : 'Mute local audio (M)'}
+          className="w-8 h-8 inline-flex items-center justify-center rounded-md text-[var(--sr-text-secondary)] hover:text-[var(--sr-text-primary)] hover:bg-[var(--sr-bg-control)] transition-colors"
         >
           {muted || volume === 0 ? (
             <VolumeX className="w-4 h-4" />
@@ -256,7 +295,7 @@ export function DesktopPlayerDock({
           max={100}
           value={muted ? 0 : volume}
           onChange={(e) => onVolumeChange(Number(e.target.value))}
-          className="w-24 h-1 bg-white/15 rounded-full appearance-none cursor-pointer accent-[#F97316]"
+          className="w-24 h-1 bg-[var(--sr-border-strong)] rounded-full appearance-none cursor-pointer accent-[var(--sr-accent)]"
         />
       </div>
     </footer>
